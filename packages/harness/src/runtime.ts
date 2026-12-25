@@ -197,6 +197,7 @@ export interface BotRuntimeState {
   inputTokens: number;
   outputTokens: number;
   guardrailBlocks: number;
+  currentRunGuardrailBlocks: number;
   lastError: string | null;
   hasCustomModel: boolean;
   providerConfig: ProviderConfig;
@@ -1056,6 +1057,7 @@ export class CinemaHarnessRuntime {
       inputTokens: 0,
       outputTokens: 0,
       guardrailBlocks: 0,
+      currentRunGuardrailBlocks: 0,
       lastError: null,
       hasCustomModel: Boolean(savedEndpoint),
       providerConfig,
@@ -1252,6 +1254,7 @@ export class CinemaHarnessRuntime {
         inputTokens: snap.inputTokens || 0,
         outputTokens: snap.outputTokens || 0,
         guardrailBlocks: snap.guardrailBlocks || 0,
+        currentRunGuardrailBlocks: 0,
         lastError: null,
         hasCustomModel: Boolean(snap.hasCustomModel),
         providerConfig: {
@@ -2325,6 +2328,7 @@ export class CinemaHarnessRuntime {
         status: b.status,
         costUsd: Number(b.costUsd.toFixed(4)),
         guardrailBlocks: b.guardrailBlocks,
+        currentRunGuardrailBlocks: b.currentRunGuardrailBlocks,
         modelLabel: `${b.providerConfig.provider}/${b.providerConfig.modelId}`,
         lastError: b.lastError,
         workingStartedAt: b.workingStartedAt,
@@ -2377,6 +2381,7 @@ export class CinemaHarnessRuntime {
           inputTokens: b.inputTokens,
           outputTokens: b.outputTokens,
           guardrailBlocks: b.guardrailBlocks,
+          currentRunGuardrailBlocks: b.currentRunGuardrailBlocks,
           modelLabel: `${b.providerConfig.provider}/${b.providerConfig.modelId}`,
           lastError: b.lastError,
           botConfig: {
@@ -2522,6 +2527,7 @@ export class CinemaHarnessRuntime {
         `dispatch_bot）。强制停止继续派活以防死循环消耗 API 余额，请向人工操作员汇报当前进展并请求确认。`;
       if (parentBot) {
         parentBot.guardrailBlocks += 1;
+        parentBot.currentRunGuardrailBlocks += 1;
         this.pushEvent(parentBot, {
           kind: "guardrail_blocked",
           title: `BLOCKED · DISPATCH_LIMIT_EXCEEDED (${this.directorDispatchCount}/${MAX_DISPATCHES_PER_REQUEST})`,
@@ -3224,6 +3230,7 @@ export class CinemaHarnessRuntime {
         }
         if (verdict && !verdict.ok) {
           bot.guardrailBlocks += 1;
+          bot.currentRunGuardrailBlocks += 1;
           this.pushEvent(bot, {
             kind: "guardrail_blocked",
             title: `BLOCKED · ${verdict.code}`,
@@ -3450,6 +3457,7 @@ export class CinemaHarnessRuntime {
     const startMsgIndex = activeAgent.state.messages.length;
     bot.status = "working";
     bot.emptyTurnRecoveries = 0;
+    bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = Date.now();
     bot.liveToolName = null;
     bot.liveActivity = "正在思考与规划任务...";
@@ -3615,6 +3623,7 @@ export class CinemaHarnessRuntime {
     const agent = this.ensurePiAgent(bot);
     bot.status = "working";
     bot.emptyTurnRecoveries = 0;
+    bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = Date.now();
     bot.liveToolName = null;
     bot.liveActivity = "正在分析指令并生成回复...";
@@ -3740,6 +3749,7 @@ export class CinemaHarnessRuntime {
     bot.status = "idle";
     bot.pendingAgentRebuild = false;
     bot.emptyTurnRecoveries = 0;
+    bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = null;
     bot.liveToolName = null;
     bot.liveActivity = "已由操作员中止";
@@ -3764,20 +3774,18 @@ export class CinemaHarnessRuntime {
     if (testType === "path_violation") {
       const illegalPath = bot.role.id === "DIRECTOR" ? "../outside_escape.txt" : "core/layout.py";
       res = checkPathFence(this.projectRoot || process.cwd(), bot.role, illegalPath);
-      if (!res.ok) bot.guardrailBlocks += 1;
       this.pushEvent(bot, {
         kind: res.ok ? "tool_end" : "guardrail_blocked",
         title: `硬拦截实测 [路径围栏] -> ${res.code}`,
-        body: `模拟调用 write("${illegalPath}")\n${res.reason}`,
+        body: `模拟调用 write("${illegalPath}")\n${res.reason}\n（注：零成本自测演练，不计入生产安全围栏拦截累计）`,
       });
     } else if (testType === "bare_blender") {
       const illegalCmd = "blender --python work/LIVING/build.py";
       res = checkCommandFence(bot.role, illegalCmd);
-      if (!res.ok) bot.guardrailBlocks += 1;
       this.pushEvent(bot, {
         kind: res.ok ? "tool_end" : "guardrail_blocked",
         title: `硬拦截实测 [q.py 命令围栏] -> ${res.code}`,
-        body: `模拟调用 bash("${illegalCmd}")\n${res.reason}`,
+        body: `模拟调用 bash("${illegalCmd}")\n${res.reason}\n（注：零成本自测演练，不计入生产安全围栏拦截累计）`,
       });
     } else {
       res = this.projectRoot

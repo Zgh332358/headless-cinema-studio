@@ -5,6 +5,7 @@ import {
   Plus,
   Search,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
@@ -85,15 +86,29 @@ function RosterBotRow({
               />
             )}
 
-            {item.guardrailBlocks > 0 && (
+            {item.status === "blocked" ? (
               <span
                 className="inline-flex items-center gap-0.5 rounded-[3px] bg-[#d66560]/15 px-1 py-[1px] font-mono-code text-[9.5px] leading-none text-[#e07d78]"
-                title={L(`硬拦截 ${item.guardrailBlocks} 次`, `${item.guardrailBlocks} guardrail blocks`)}
+                title={L(
+                  item.lastError || "当前角色已触发预算或围栏熔断",
+                  item.lastError || "Bot currently blocked by budget or guardrail breaker",
+                )}
               >
                 <ShieldAlert className="h-2.5 w-2.5" />
-                {item.guardrailBlocks}
+                {L("熔断", "BLK")}
               </span>
-            )}
+            ) : item.status === "working" && (item.currentRunGuardrailBlocks ?? 0) > 0 ? (
+              <span
+                className="inline-flex items-center gap-0.5 rounded-[3px] bg-[#d89b60]/15 px-1 py-[1px] font-mono-code text-[9.5px] leading-none text-[#e4b584]"
+                title={L(
+                  `本轮执行安全围栏已自动防护 ${item.currentRunGuardrailBlocks} 次（正常运行中，非报错卡死）`,
+                  `Guardrail protected ${item.currentRunGuardrailBlocks}x in active run (healthy, not stuck)`,
+                )}
+              >
+                <ShieldCheck className="h-2.5 w-2.5" />
+                {item.currentRunGuardrailBlocks}
+              </span>
+            ) : null}
 
             {r.isCustom && onDelete && (
               <button
@@ -142,6 +157,17 @@ function RosterBotRow({
             </div>
           )}
           <p className="mt-1 text-[11px] leading-relaxed text-[#9c9891]">{r.description}</p>
+          {item.guardrailBlocks > 0 && (
+            <div className="mt-1.5 flex items-center gap-1.5 rounded-[4px] border border-[#242221] bg-[#111010] px-2 py-1 font-mono-code text-[10px] text-[#8a867f]">
+              <ShieldCheck className="h-3 w-3 shrink-0 text-[#78746e]" />
+              <span>
+                {L(
+                  `历史围栏防护 ${item.guardrailBlocks} 次（正常拦截记录，非当前报错）`,
+                  `Historical guardrail protections: ${item.guardrailBlocks} (audit log, not active error)`,
+                )}
+              </span>
+            </div>
+          )}
           <div className="mt-2 flex items-center justify-between border-t border-[#232120] pt-1.5 font-mono-code text-[10px] text-[#78746e]">
             <span>{item.modelLabel}</span>
             <span>cap ${r.budgetUsd.toFixed(2)}</span>

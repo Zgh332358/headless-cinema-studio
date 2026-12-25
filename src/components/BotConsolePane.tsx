@@ -380,8 +380,12 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
             </Badge>
           )}
           {guardrailBlocks > 0 && (
-            <Badge variant="fail" className="font-mono-code">
-              BLOCK×{guardrailBlocks}
+            <Badge
+              variant="warn"
+              className="font-mono-code"
+              title={`本次派活期间安全围栏自动防护 ${guardrailBlocks} 次（防护正常生效，不代表任务故障）`}
+            >
+              FENCED×{guardrailBlocks}
             </Badge>
           )}
           {costUsd !== null && costUsd > 0 && (

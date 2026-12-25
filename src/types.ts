@@ -74,6 +74,7 @@ export interface BotRosterItem {
   inputTokens: number;
   outputTokens: number;
   guardrailBlocks: number;
+  currentRunGuardrailBlocks?: number;
   modelLabel: string;
   lastError: string | null;
   botConfig: BotIndividualConfig;
@@ -119,6 +120,7 @@ export interface WorkflowNode {
   modelLabel: string;
   costUsd: number;
   guardrailBlocks: number;
+  currentRunGuardrailBlocks?: number;
   currentTask: string;
   workingStartedAt?: number | null;
   liveToolName?: string | null;

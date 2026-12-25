@@ -24,6 +24,7 @@ export interface BotWorkflowSource {
   status: BotRuntimeStatus;
   costUsd: number;
   guardrailBlocks: number;
+  currentRunGuardrailBlocks: number;
   modelLabel: string;
   lastError: string | null;
   workingStartedAt?: number | null;
@@ -326,6 +327,7 @@ export function buildWorkflowGraph(
       modelLabel: b.modelLabel,
       costUsd: b.costUsd,
       guardrailBlocks: b.guardrailBlocks,
+      currentRunGuardrailBlocks: b.currentRunGuardrailBlocks,
       currentTask: currentTask.slice(0, 140),
       workingStartedAt: isWorking ? (b.workingStartedAt ?? null) : null,
       liveToolName: isWorking ? (b.liveToolName ?? null) : null,
