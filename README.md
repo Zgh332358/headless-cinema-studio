@@ -1,16 +1,23 @@
 <div align="center">
 
+<img src="./docs/images/logo.svg" width="88" height="88" alt="Headless Cinema Studio Logo" />
+
 # Headless Cinema Studio
 
 **Multi-Agent Harness for Photorealistic 3D Film Production in Headless Blender**
 
-[![English](https://img.shields.io/badge/README-English-d89b60?style=flat-square)](./README.md)
-[![简体中文](https://img.shields.io/badge/README-简体中文-2a2725?style=flat-square)](./README.zh-CN.md)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square)](https://nodejs.org/)
-[![Tauri v2](https://img.shields.io/badge/Desktop-Tauri%20v2-8a9ab5?style=flat-square)](https://v2.tauri.app/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-eceae6?style=flat-square)](./LICENSE)
+*A2A 22-Agent Film Crew · Code-Level Guardrails · Per-Subagent Multimodal Routing · Decoupled `hc-host` + Tauri v2*
 
-*Built on `@mariozechner/pi-agent-core` + `@mariozechner/pi-ai` · Decoupled `hc-host` daemon · Code-level guardrails · Native `node:sqlite` · A2A 22-Agent Film Crew*
+<p>
+  <b>English</b> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/version-0.2.0-d89b60?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
+  <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-55524e?style=flat-square" alt="MIT License" /></a>
+</p>
 
 <br />
 
