@@ -140,6 +140,41 @@ export interface WorkflowEdge {
   ts: number;
 }
 
+export interface ConcurrencyStepResult {
+  concurrency: number;
+  succeeded: number;
+  rateLimited: number;
+  failed: number;
+  avgLatencyMs: number;
+  maxLatencyMs: number;
+  sampleError?: string;
+}
+
+export interface ConcurrencyTestResult {
+  ok: boolean;
+  provider: string;
+  modelId: string;
+  baseUrl?: string;
+  keyFingerprint: string;
+  testedLevels: number[];
+  steps: ConcurrencyStepResult[];
+  maxSafeConcurrency: number;
+  recommendedDispatchConcurrency: number;
+  totalDurationMs: number;
+  summary: string;
+  error?: string;
+}
+
+export interface ConcurrencyRuntimeSnapshot {
+  maxConcurrentDispatches: number;
+  activeDispatches: number;
+  queuedDispatches: number;
+  queuedBotIds: string[];
+  providerLimits: Record<string, number>;
+  providerInFlight: Record<string, number>;
+  providerQueued: Record<string, number>;
+}
+
 export interface WorkflowGraphSnapshot {
   protocolVersion: string;
   preset: CrewPresetId;
@@ -165,6 +200,7 @@ export interface WorkflowGraphSnapshot {
     totalDispatches: number;
     activeDispatches: number;
     reworkDispatches: number;
+    concurrency?: ConcurrencyRuntimeSnapshot;
   };
   waves: WorkflowWaveInfo[];
   nodes: WorkflowNode[];
@@ -328,6 +364,7 @@ export interface SafeProviderProfile {
   baseUrl: string;
   models: string[];
   defaultModelId?: string;
+  maxConcurrency?: number;
   hasKey: boolean;
   keySource: Exclude<KeySource, "bot_dedicated">;
   envDetected: boolean;
@@ -356,6 +393,7 @@ export interface SafeModelConfig {
   high: SafeTierConfig;
   fast: SafeTierConfig;
   providers?: SafeProviderProfile[];
+  concurrency?: ConcurrencyRuntimeSnapshot;
 }
 
 export type PipelineTaskId =

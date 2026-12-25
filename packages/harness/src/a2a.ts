@@ -8,6 +8,7 @@ import type {
   BotDepartment,
   BotRole,
   BotRuntimeStatus,
+  ConcurrencyRuntimeSnapshot,
   CrewPresetId,
   DispatchRecord,
   WorkflowEdge,
@@ -234,6 +235,7 @@ export function buildWorkflowGraph(
   dispatches: DispatchRecord[],
   pendingDispatchIds: Set<string>,
   preset: CrewPresetId,
+  concurrency?: ConcurrencyRuntimeSnapshot,
 ): WorkflowGraphSnapshot {
   const hasRoot = Boolean(projectRoot && fs.existsSync(projectRoot));
 
@@ -551,6 +553,7 @@ export function buildWorkflowGraph(
       totalDispatches: dispatches.length,
       activeDispatches: pendingDispatchIds.size,
       reworkDispatches: dispatches.filter((d) => d.attempts > 1).length,
+      ...(concurrency ? { concurrency } : {}),
     },
     waves,
     nodes,

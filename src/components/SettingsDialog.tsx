@@ -2,6 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   Bot,
   Database,
+  Gauge,
   KeyRound,
   Loader2,
   Plus,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   apiJson,
   deleteKeychainSecret,
@@ -22,6 +24,7 @@ import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import type {
   BotRosterItem,
+  ConcurrencyTestResult,
   CustomApiProtocol,
   ModelCatalogResponse,
   ModelEndpointMode,
@@ -48,6 +51,7 @@ export interface ProviderSavePayload {
   baseUrl: string;
   models: string[];
   defaultModelId?: string;
+  maxConcurrency?: number;
   apiKey?: string;
   clearApiKey?: boolean;
 }
@@ -68,6 +72,10 @@ interface SettingsDialogProps {
   onDeleteProvider: (providerId: string) => Promise<boolean>;
   onSaveBotConfig: (botId: string, payload: BotConfigSavePayload) => Promise<boolean>;
   onResetBotConfig: (botId: string) => Promise<boolean>;
+  onUpdateConcurrency: (patch: {
+    maxConcurrentDispatches?: number;
+    providerLimits?: Record<string, number | null>;
+  }) => Promise<boolean>;
 }
 
 const DEFAULT_PRESETS = [
@@ -126,6 +134,7 @@ export function SettingsDialog({
   onDeleteProvider,
   onSaveBotConfig,
   onResetBotConfig,
+  onUpdateConcurrency,
 }: SettingsDialogProps) {
   const { L, botDisplayName } = useI18n();
   const [section, setSection] = useState<SettingsSection>("agents");
@@ -143,6 +152,11 @@ export function SettingsDialog({
   const [provApiKey, setProvApiKey] = useState("");
   const [provClearKey, setProvClearKey] = useState(false);
   const [provModels, setProvModels] = useState<string[]>(["step-5", "step-2-mini"]);
+  const [provMaxConcurrency, setProvMaxConcurrency] = useState<string>("");
+  const [provProbeMax, setProvProbeMax] = useState<number>(6);
+  const [provProbeModel, setProvProbeModel] = useState<string>("");
+  const [provProbingConc, setProvProbingConc] = useState(false);
+  const [provConcResult, setProvConcResult] = useState<ConcurrencyTestResult | null>(null);
   const [provStoreKeychain, setProvStoreKeychain] = useState(true);
   const [provDiscovering, setProvDiscovering] = useState(false);
   const [provDiscovered, setProvDiscovered] = useState<string[]>([]);
@@ -179,6 +193,9 @@ export function SettingsDialog({
     setProvApi(prof.api || "");
     setProvBaseUrl(prof.baseUrl || "");
     setProvModels([...(prof.models || [])]);
+    setProvMaxConcurrency(prof.maxConcurrency ? String(prof.maxConcurrency) : "");
+    setProvProbeModel(prof.defaultModelId || prof.models?.[0] || prof.builtinModels?.[0] || "");
+    setProvConcResult(null);
     setProvApiKey("");
     setProvClearKey(false);
     setProvDiscovered([]);
@@ -319,6 +336,9 @@ export function SettingsDialog({
     setProvApi(built?.api || "");
     setProvBaseUrl(built?.baseUrl || "");
     setProvModels([]);
+    setProvMaxConcurrency("");
+    setProvProbeModel(built?.models?.[0] || "");
+    setProvConcResult(null);
     setProvApiKey("");
     setProvClearKey(false);
     setProvDiscovered([]);
@@ -376,6 +396,7 @@ export function SettingsDialog({
     try {
       const cleanKey = provApiKey.trim();
       const isKnown = builtinProviders.some((p) => p.id === cleanId);
+      const parsedMaxConc = Number.parseInt(provMaxConcurrency.trim(), 10);
       const ok = await onSaveProvider({
         id: cleanId,
         label: provLabel.trim() || cleanId,
@@ -384,6 +405,7 @@ export function SettingsDialog({
         baseUrl: provBaseUrl.trim(),
         models: provModels,
         defaultModelId: provModels[0],
+        maxConcurrency: Number.isFinite(parsedMaxConc) && parsedMaxConc > 0 ? parsedMaxConc : 0,
         ...(cleanKey ? { apiKey: cleanKey } : {}),
         ...(provClearKey ? { clearApiKey: true } : {}),
       });
@@ -400,6 +422,55 @@ export function SettingsDialog({
       setProvClearKey(false);
     } finally {
       setSavingProvider(false);
+    }
+  };
+
+  const handleProbeProviderConcurrency = async () => {
+    const cleanId = provId.trim();
+    const targetModel =
+      provProbeModel.trim() ||
+      provModels[0] ||
+      currentProvProfile?.defaultModelId ||
+      currentProvBuiltin?.models?.[0] ||
+      "";
+    if (!cleanId || !targetModel) {
+      toast.warning(L("请先选择或填写至少一个用于压测的模型 ID", "Please specify a model ID to probe"));
+      return;
+    }
+    setProvProbingConc(true);
+    setProvConcResult(null);
+    try {
+      const isKnown = builtinProviders.some((p) => p.id === cleanId);
+      const res = await apiJson<ConcurrencyTestResult>("/api/models/test-concurrency", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: cleanId,
+          modelId: targetModel,
+          baseUrl: provBaseUrl.trim(),
+          mode: isKnown ? "builtin" : "custom",
+          api: provApi || currentProvBuiltin?.api,
+          ...(provApiKey.trim() ? { apiKey: provApiKey.trim() } : {}),
+          maxProbe: provProbeMax,
+          stopOnRateLimit: true,
+        }),
+      });
+      setProvConcResult(res);
+    } catch (err) {
+      setProvConcResult({
+        ok: false,
+        provider: cleanId,
+        modelId: targetModel,
+        keyFingerprint: "error",
+        testedLevels: [],
+        steps: [],
+        maxSafeConcurrency: 0,
+        recommendedDispatchConcurrency: 1,
+        totalDurationMs: 0,
+        summary: err instanceof Error ? err.message : String(err),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProvProbingConc(false);
     }
   };
 
@@ -673,6 +744,12 @@ export function SettingsDialog({
                                 <KeyRound className="h-2.5 w-2.5" />
                                 {formatKeySourceLabel(prof.keySource)}
                               </Badge>
+                              {prof.maxConcurrency && prof.maxConcurrency > 0 && (
+                                <Badge variant="accent" className="font-mono-code">
+                                  <Gauge className="h-2.5 w-2.5" />
+                                  {L(`并发 ${prof.maxConcurrency}`, `Max ${prof.maxConcurrency}`)}
+                                </Badge>
+                              )}
                               {prof.mode === "custom" && (
                                 <Badge variant="accent">自定义 API</Badge>
                               )}
@@ -977,6 +1054,170 @@ export function SettingsDialog({
                       )}
                     </div>
 
+                    {/* Per-Key Concurrency Limit + Dedicated API Key Concurrency Probe */}
+                    <div className="space-y-2.5 border-t border-[#22201f] pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[12px] font-medium text-[#dcd9d3]">
+                            {L("API Key 并发上限与单独并发压测", "API Key Concurrency Limit & Dedicated Probe")}
+                          </div>
+                          <div className="text-[10.5px] text-[#7c7872]">
+                            {L(
+                              "阶梯发出极轻量请求（1→N 并发），精准测出该 Key 触发 429 前的安全并发上限，并由运行时信号量自动限流排队。",
+                              "Ladder-probes ultra-light requests (1→N) to measure this key's exact pre-429 ceiling, enforced automatically by the runtime semaphore.",
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <label className="space-y-1 text-[11px] text-[#9c9891]">
+                          <span>{L("该 Key 并发上限（0 = 不限）", "Key Max Concurrency (0 = off)")}</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="32"
+                            value={provMaxConcurrency}
+                            onChange={(e) => setProvMaxConcurrency(e.target.value)}
+                            placeholder="例如 5（留空不限）"
+                            className={inputCls}
+                          />
+                        </label>
+
+                        <label className="space-y-1 text-[11px] text-[#9c9891]">
+                          <span>{L("压测模型 ID", "Probe Model ID")}</span>
+                          <input
+                            value={provProbeModel}
+                            onChange={(e) => setProvProbeModel(e.target.value)}
+                            placeholder={provModels[0] || currentProvBuiltin?.models?.[0] || "step-5"}
+                            className={inputCls}
+                          />
+                        </label>
+
+                        <div className="flex items-end gap-1.5">
+                          <select
+                            value={provProbeMax}
+                            onChange={(e) => setProvProbeMax(Number(e.target.value))}
+                            className="h-[30px] rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2 font-mono-code text-xs text-[#eceae6] focus:border-[#d89b60]/70 focus:outline-none"
+                          >
+                            {[4, 6, 8, 10, 12].map((n) => (
+                              <option key={n} value={n} className="bg-[#141312]">
+                                1→{n}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-[30px] flex-1"
+                            disabled={provProbingConc || !provId.trim()}
+                            onClick={handleProbeProviderConcurrency}
+                          >
+                            {provProbingConc ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Gauge className="h-3.5 w-3.5 text-[#d89b60]" />
+                            )}
+                            {provProbingConc ? L("阶梯压测中...", "Probing...") : L("测此 Key 并发", "Probe Key")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {provConcResult && (
+                        <div
+                          className={cn(
+                            "space-y-2 rounded-[5px] border px-3 py-2.5 text-[11px]",
+                            provConcResult.ok
+                              ? "border-[#d89b60]/35 bg-[#161412]"
+                              : "border-[#d66560]/35 bg-[#d66560]/[0.07]",
+                          )}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono-code text-[11px] font-medium text-[#f0eee9]">
+                              {provConcResult.provider}/{provConcResult.modelId} · Key {provConcResult.keyFingerprint}
+                            </span>
+                            <span className="font-mono-code text-[10px] text-[#8a867f]">
+                              {provConcResult.totalDurationMs}ms
+                            </span>
+                          </div>
+                          {provConcResult.steps.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {provConcResult.steps.map((s) => {
+                                const clean =
+                                  s.succeeded === s.concurrency &&
+                                  s.rateLimited === 0 &&
+                                  s.failed === 0;
+                                const rl = s.rateLimited > 0;
+                                return (
+                                  <div
+                                    key={s.concurrency}
+                                    title={s.sampleError || `${s.succeeded}/${s.concurrency} OK (${s.avgLatencyMs}ms)`}
+                                    className={cn(
+                                      "rounded-[4px] border px-2 py-1 font-mono-code text-[10px]",
+                                      clean
+                                        ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]"
+                                        : rl
+                                          ? "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#f0d0a8]"
+                                          : "border-[#d66560]/40 bg-[#d66560]/12 text-[#ee908b]",
+                                    )}
+                                  >
+                                    <span className="font-semibold">{s.concurrency}×</span>{" "}
+                                    {s.succeeded}/{s.concurrency}
+                                    {rl ? (
+                                      <span className="ml-1 text-[#ee908b]">{s.rateLimited}×429</span>
+                                    ) : s.failed > 0 ? (
+                                      <span className="ml-1 text-[#ee908b]">{s.failed}×ERR</span>
+                                    ) : (
+                                      <span className="ml-1 opacity-75">{s.avgLatencyMs}ms</span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className={provConcResult.ok ? "text-[#dcd9d3]" : "text-[#ee908b]"}>
+                            {provConcResult.summary}
+                          </div>
+                          {provConcResult.ok && provConcResult.maxSafeConcurrency > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => {
+                                  setProvMaxConcurrency(String(provConcResult.maxSafeConcurrency));
+                                  void onUpdateConcurrency({
+                                    providerLimits: {
+                                      [provConcResult.provider]: provConcResult.maxSafeConcurrency,
+                                    },
+                                  });
+                                }}
+                              >
+                                {L(
+                                  `一键应用 Key 并发上限 (${provConcResult.maxSafeConcurrency})`,
+                                  `Apply Key Limit (${provConcResult.maxSafeConcurrency})`,
+                                )}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="primary"
+                                onClick={() =>
+                                  void onUpdateConcurrency({
+                                    maxConcurrentDispatches:
+                                      provConcResult.recommendedDispatchConcurrency,
+                                  })
+                                }
+                              >
+                                {L(
+                                  `同步设为总控派活并发 (${provConcResult.recommendedDispatchConcurrency})`,
+                                  `Set Director Pool (${provConcResult.recommendedDispatchConcurrency})`,
+                                )}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex justify-end gap-2 border-t border-[#22201f] pt-3">
                       <Button variant="ghost" onClick={() => onOpenChange(false)}>
                         取消
@@ -997,6 +1238,41 @@ export function SettingsDialog({
               {/* ================= SECTION 3: INITIAL DEFAULTS ONLY ================= */}
               {section === "defaults" && (
                 <div className="space-y-4">
+                  {/* Director Parallel Dispatch Pool Control */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#242221] bg-[#100f0f] px-3.5 py-3">
+                    <div>
+                      <div className="text-xs font-medium text-[#eceae6]">
+                        {L("总控导演并行派活并发上限", "Director Parallel Dispatch Concurrency")}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#8a867f]">
+                        {L(
+                          "代码级信号量自动排队调度：超出上限的并行子 Agent 会自动排队等待空闲槽位，绝不触发 429 并发风暴。",
+                          "Code-enforced semaphore queue: excess async sub-agents queue automatically until a slot frees up, preventing 429 storms.",
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono-code">
+                      {[1, 2, 3, 4, 5, 6, 8].map((n) => {
+                        const active = (config?.concurrency?.maxConcurrentDispatches ?? 3) === n;
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => void onUpdateConcurrency({ maxConcurrentDispatches: n })}
+                            className={cn(
+                              "h-7 min-w-[28px] rounded-[4px] border px-2 text-xs transition-colors cursor-pointer",
+                              active
+                                ? "border-[#d89b60] bg-[#d89b60]/18 font-semibold text-[#f2d0ab]"
+                                : "border-[#2a2725] bg-[#0d0c0c] text-[#9c9891] hover:border-[#3d3936] hover:text-[#eceae6]",
+                            )}
+                          >
+                            {n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[#d89b60]/25 bg-[#d89b60]/[0.06] px-3 py-2 text-[11.5px] text-[#e4b584]">
                     <span>
                       此处双档位仅作为新建或重置 Subagent 时的初始默认值；如需立即修改某个角色，请切到左侧「Subagent 接入」。

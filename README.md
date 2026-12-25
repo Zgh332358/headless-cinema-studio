@@ -9,7 +9,7 @@
 *A2A 22-Agent Film Crew · Code-Level Guardrails · Per-Subagent Multimodal Routing · Decoupled `hc-host` + Tauri v2*
 
 <p>
-  <b>English</b> · <a href="./README.zh-CN.md">简体中文</a>
+  <b>English</b> · <a href="./README.zh-CN.md">简体中文</a> · <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p>
@@ -134,7 +134,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # Build packages/harness/dist and web/ UI
-npm run test:harness # Run 10 unit & integration test suites
+npm run test:harness # Run 11 unit & integration test suites
 npm run typecheck    # Typecheck harness, server, and React UI
 
 # Start hc-host loopback server (http://127.0.0.1:3777)

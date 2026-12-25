@@ -311,11 +311,15 @@ export class SqliteHarnessStore {
       activePresetRaw === "compact-7" || activePresetRaw === "cinema-22"
         ? activePresetRaw
         : undefined;
+    const maxConcRaw = Number(metaMap.get("max_concurrent_dispatches"));
+    const maxConcurrentDispatches =
+      Number.isFinite(maxConcRaw) && maxConcRaw >= 1 ? Math.round(maxConcRaw) : undefined;
 
     return {
       schemaVersion: 1,
       savedAt: Number(metaMap.get("saved_at") || Date.now()),
       ...(activePreset ? { activePreset } : {}),
+      ...(maxConcurrentDispatches ? { maxConcurrentDispatches } : {}),
       globalConfig,
       ...(providerProfiles ? { providerProfiles } : {}),
       bots,
@@ -357,6 +361,9 @@ export class SqliteHarnessStore {
       upsertMeta.run("saved_at", String(now), now);
       if (state.activePreset) {
         upsertMeta.run("active_preset", state.activePreset, now);
+      }
+      if (typeof state.maxConcurrentDispatches === "number" && state.maxConcurrentDispatches >= 1) {
+        upsertMeta.run("max_concurrent_dispatches", String(Math.round(state.maxConcurrentDispatches)), now);
       }
       upsertMeta.run("global_config", JSON.stringify(safeGlobal), now);
       if (state.providerProfiles) {

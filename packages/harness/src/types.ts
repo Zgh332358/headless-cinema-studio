@@ -62,6 +62,43 @@ export interface ProviderEndpointProfile {
   models: string[];
   envVars?: string[];
   defaultModelId?: string;
+  /** Optional max simultaneous in-flight LLM requests allowed for this provider/key (0 or omitted = unlimited) */
+  maxConcurrency?: number;
+}
+
+export interface ConcurrencyStepResult {
+  concurrency: number;
+  succeeded: number;
+  rateLimited: number;
+  failed: number;
+  avgLatencyMs: number;
+  maxLatencyMs: number;
+  sampleError?: string;
+}
+
+export interface ConcurrencyTestResult {
+  ok: boolean;
+  provider: string;
+  modelId: string;
+  baseUrl?: string;
+  keyFingerprint: string;
+  testedLevels: number[];
+  steps: ConcurrencyStepResult[];
+  maxSafeConcurrency: number;
+  recommendedDispatchConcurrency: number;
+  totalDurationMs: number;
+  summary: string;
+  error?: string;
+}
+
+export interface ConcurrencyRuntimeSnapshot {
+  maxConcurrentDispatches: number;
+  activeDispatches: number;
+  queuedDispatches: number;
+  queuedBotIds: string[];
+  providerLimits: Record<string, number>;
+  providerInFlight: Record<string, number>;
+  providerQueued: Record<string, number>;
 }
 
 export type KeySource = "bot_dedicated" | "provider_pool" | "env" | "none_required" | "missing";
@@ -197,6 +234,8 @@ export interface UserPrefs {
   };
   /** Saved non-secret per-subagent default endpoints (never contains apiKey) */
   botEndpoints?: Record<string, Omit<ProviderConfig, "apiKey">>;
+  /** Director parallel sub-bot dispatch concurrency limit (1..12, default 3) */
+  maxConcurrentDispatches?: number;
 }
 
 export type PipelineTaskId =
@@ -253,6 +292,7 @@ export interface PersistedHarnessState {
   schemaVersion: 1;
   savedAt: number;
   activePreset?: CrewPresetId;
+  maxConcurrentDispatches?: number;
   globalConfig: {
     high: Omit<ProviderConfig, "apiKey">;
     fast: Omit<ProviderConfig, "apiKey">;
@@ -370,6 +410,7 @@ export interface WorkflowGraphSnapshot {
     totalDispatches: number;
     activeDispatches: number;
     reworkDispatches: number;
+    concurrency?: ConcurrencyRuntimeSnapshot;
   };
   waves: WorkflowWaveInfo[];
   nodes: WorkflowNode[];

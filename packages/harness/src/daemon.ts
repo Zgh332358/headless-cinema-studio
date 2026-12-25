@@ -648,6 +648,53 @@ export async function startHarnessDaemon(
         sendJson(res, 200, result);
         return;
       }
+      if (p === "/api/models/test-concurrency" && req.method === "POST") {
+        const body = await readBody(req);
+        const result = await runtime.testModelConcurrency({
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          provider: String(body.provider || ""),
+          modelId: String(body.modelId || ""),
+          baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
+          mode: body.mode === "custom" ? "custom" : "builtin",
+          api: body.api === "anthropic-messages" || body.api === "openai-completions" ? body.api : undefined,
+          apiKey: typeof body.apiKey === "string" ? body.apiKey : undefined,
+          maxProbe: typeof body.maxProbe === "number" ? body.maxProbe : undefined,
+          levels: Array.isArray(body.levels) ? body.levels : undefined,
+          stopOnRateLimit: body.stopOnRateLimit !== false,
+          autoApply: Boolean(body.autoApply),
+        });
+        sendJson(res, 200, {
+          ...result,
+          config: runtime.getSafeConfig(),
+          catalog: runtime.getModelCatalog(),
+        });
+        return;
+      }
+      if (p === "/api/concurrency" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, concurrency: runtime.getConcurrencySnapshot() });
+        return;
+      }
+      if (p === "/api/concurrency" && req.method === "POST") {
+        const body = await readBody(req);
+        const out = runtime.updateConcurrencyConfig({
+          maxConcurrentDispatches:
+            typeof body.maxConcurrentDispatches === "number"
+              ? body.maxConcurrentDispatches
+              : undefined,
+          providerLimits:
+            body.providerLimits && typeof body.providerLimits === "object"
+              ? body.providerLimits
+              : undefined,
+        });
+        const project = runtime.projectRoot ? await inspectProject(runtime.projectRoot) : null;
+        sendJson(res, 200, {
+          ...out,
+          config: runtime.getSafeConfig(),
+          catalog: runtime.getModelCatalog(),
+          workflow: runtime.getWorkflowGraph(project),
+        });
+        return;
+      }
       if (p === "/api/providers" && req.method === "POST") {
         const body = await readBody(req);
         const out = runtime.upsertProviderProfile(body as any);

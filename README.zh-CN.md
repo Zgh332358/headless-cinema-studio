@@ -9,7 +9,7 @@
 *A2A 22 人电影剧组 · 代码级硬围栏 · 每 Subagent 独立多模态路由 · 界面/主机分离 `hc-host` + Tauri v2*
 
 <p>
-  <a href="./README.md">English</a> · <b>简体中文</b>
+  <a href="./README.md">English</a> · <b>简体中文</b> · <a href="./CHANGELOG.md">更新日志</a>
 </p>
 
 <p>
@@ -134,7 +134,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # 编译 packages/harness/dist 与 web/ 前端
-npm run test:harness # 运行 10 组单元测试与集成测试
+npm run test:harness # 运行 11 组单元测试与集成测试
 npm run typecheck    # 全仓 TypeScript 类型检查（harness + server + React UI）
 
 # 启动 hc-host 本地守护服务（http://127.0.0.1:3777）

@@ -15,6 +15,7 @@ import {
   getEnvApiKey,
   getModels,
   getProviders,
+  streamSimple,
   type ImageContent,
   type Model,
 } from "@mariozechner/pi-ai";
@@ -49,6 +50,9 @@ import type {
   BotConfigPatch,
   BotRole,
   BotRuntimeStatus,
+  ConcurrencyRuntimeSnapshot,
+  ConcurrencyStepResult,
+  ConcurrencyTestResult,
   ConsoleEvent,
   CrewPresetId,
   CustomApiProtocol,
@@ -74,6 +78,109 @@ const execFileAsync = promisify(execFile);
 export const MAX_DISPATCHES_PER_REQUEST = 20;
 export const DISPATCH_SUMMARY_MAX_CHARS = 4000;
 export const IMAGE_COMPRESS_THRESHOLD_BYTES = 300 * 1024;
+export const DEFAULT_MAX_CONCURRENT_DISPATCHES = 3;
+export const MAX_ALLOWED_CONCURRENT_DISPATCHES = 12;
+
+export interface ConcurrencyProbeContext {
+  provider: string;
+  modelId: string;
+  baseUrl?: string;
+  apiKey: string;
+  level: number;
+  slotIndex: number;
+}
+
+export interface ConcurrencyProbeOutcome {
+  ok: boolean;
+  rateLimited?: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export class AsyncSemaphore {
+  private _limit: number;
+  private _inFlight = 0;
+  private waiters: {
+    resolve: (release: (() => void) | null) => void;
+    cleanup?: () => void;
+  }[] = [];
+
+  constructor(limit: number) {
+    this._limit = Math.max(1, Math.floor(limit));
+  }
+
+  public get limit(): number {
+    return this._limit;
+  }
+
+  public get inFlight(): number {
+    return this._inFlight;
+  }
+
+  public get queued(): number {
+    return this.waiters.length;
+  }
+
+  public setLimit(nextLimit: number): void {
+    this._limit = Math.max(1, Math.floor(nextLimit));
+    this.drain();
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this._inFlight = Math.max(0, this._inFlight - 1);
+      this.drain();
+    };
+  }
+
+  private drain(): void {
+    while (this._inFlight < this._limit && this.waiters.length > 0) {
+      const waiter = this.waiters.shift()!;
+      waiter.cleanup?.();
+      this._inFlight += 1;
+      waiter.resolve(this.makeRelease());
+    }
+  }
+
+  public acquire(signal?: AbortSignal): Promise<(() => void) | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    if (this._inFlight < this._limit) {
+      this._inFlight += 1;
+      return Promise.resolve(this.makeRelease());
+    }
+    return new Promise((resolve) => {
+      const entry: { resolve: (release: (() => void) | null) => void; cleanup?: () => void } = {
+        resolve,
+      };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          resolve(null);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.waiters.push(entry);
+    });
+  }
+}
+
+function maskKeyFingerprint(apiKey: string, source: string): string {
+  const clean = apiKey.trim();
+  if (!clean || clean === "ollama") return source === "none_required" ? "local/no-key" : source;
+  if (clean.length <= 8) return `${source} (len=${clean.length})`;
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+function isRateLimitMessage(msg: string): boolean {
+  return /\b429\b|rate[\s_-]*limit|concurrency|too\s+many\s+requests|throttl|quota\s+exceeded|限流|并发/i.test(
+    msg,
+  );
+}
 
 export interface BotRuntimeState {
   role: BotRole;
@@ -118,8 +225,11 @@ export interface HarnessRuntimeOptions {
   syncGlobalPrefs?: boolean;
   packId?: string;
   preset?: CrewPresetId;
+  maxConcurrentDispatches?: number;
   /** Optional hook used by tests to run sub-bot turns deterministically without a live LLM API key. */
   subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+  /** Optional hook used by tests to simulate per-key API concurrency limits without live network calls. */
+  concurrencyProbeExecutor?: (ctx: ConcurrencyProbeContext) => Promise<ConcurrencyProbeOutcome>;
 }
 
 type SseListener = (payload: { type: string; data: unknown }) => void;
@@ -432,11 +542,11 @@ async function loadImageForModel(
   return { data: rawB64, mimeType: origMime, compressed: false, origKb, outKb: origKb };
 }
 
-const MAX_LLM_HISTORY_MESSAGES = 84;
-const MAX_LLM_HISTORY_CHARS = 140_000;
-const RECENT_FULL_TAIL_MESSAGES = 14;
+const MAX_LLM_HISTORY_MESSAGES = 100;
+const MAX_LLM_HISTORY_CHARS = 240_000;
+const RECENT_FULL_TAIL_MESSAGES = 18;
 const RECENT_THINKING_KEEP_MESSAGES = 6;
-const OLD_TOOL_RESULT_MAX_CHARS = 1200;
+const OLD_TOOL_RESULT_MAX_CHARS = 2000;
 const LEAKED_XML_TOOL_RE = /<tool_call\b|<\/tool_call|<function\s*=|<invoke\b/i;
 
 function stripLeakedXmlToolTags(raw: string): string {
@@ -524,12 +634,29 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     return slimmed;
   }
 
+  // Locate the LAST `user` message — NEVER slice inside or past the active user turn!
+  // Cutting inside an active multi-tool turn strips the current task & freshly-read files,
+  // causing an amnesiac infinite re-read loop.
+  let lastUserIdx = -1;
+  for (let i = slimmed.length - 1; i >= 0; i--) {
+    if ((slimmed[i] as any)?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx <= 0) {
+    return slimmed;
+  }
+
   let accChars = 0;
-  let cutIndex = Math.max(0, slimmed.length - 10);
+  for (let i = lastUserIdx; i < slimmed.length; i++) {
+    accChars += estimateChars(slimmed[i]);
+  }
+  let cutIndex = lastUserIdx;
   const minSafeIndex = Math.max(0, slimmed.length - MAX_LLM_HISTORY_MESSAGES);
-  for (let i = slimmed.length - 1; i >= minSafeIndex; i--) {
+  for (let i = lastUserIdx - 1; i >= minSafeIndex; i--) {
     const c = estimateChars(slimmed[i]);
-    if (accChars + c > MAX_LLM_HISTORY_CHARS && i <= slimmed.length - 10) {
+    if (accChars + c > MAX_LLM_HISTORY_CHARS) {
       break;
     }
     accChars += c;
@@ -538,9 +665,6 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     }
   }
 
-  while (cutIndex < slimmed.length - 1 && (slimmed[cutIndex] as any)?.role !== "user") {
-    cutIndex += 1;
-  }
   if (cutIndex <= 0) return slimmed;
 
   const recentSlice = slimmed.slice(cutIndex);
@@ -610,12 +734,17 @@ export class CinemaHarnessRuntime {
   private syncGlobalPrefs: boolean;
   private savedBotEndpoints = new Map<string, Omit<ProviderConfig, "apiKey">>();
   private subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+  private concurrencyProbeExecutor?: (ctx: ConcurrencyProbeContext) => Promise<ConcurrencyProbeOutcome>;
   private store: SqliteHarnessStore | null = null;
   private watcher: ProjectFileWatcher;
   private listeners = new Set<SseListener>();
   private dispatches = new Map<string, DispatchRecord>();
   private pendingDispatches = new Map<string, Promise<DispatchRunResult>>();
   private activeDispatchIds = new Set<string>();
+  private queuedDispatches = new Map<string, { botId: string; botName: string; queuedAt: number }>();
+  private maxConcurrentDispatches: number;
+  private dispatchSemaphore: AsyncSemaphore;
+  private providerSemaphores = new Map<string, AsyncSemaphore>();
   private directorDispatchCount = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -627,6 +756,15 @@ export class CinemaHarnessRuntime {
     this.watchEnabled = options.watchFiles !== false;
     this.syncGlobalPrefs = options.syncGlobalPrefs === true;
     this.subBotExecutor = options.subBotExecutor;
+    this.concurrencyProbeExecutor = options.concurrencyProbeExecutor;
+    this.maxConcurrentDispatches = Math.max(
+      1,
+      Math.min(
+        MAX_ALLOWED_CONCURRENT_DISPATCHES,
+        Math.round(options.maxConcurrentDispatches ?? DEFAULT_MAX_CONCURRENT_DISPATCHES),
+      ),
+    );
+    this.dispatchSemaphore = new AsyncSemaphore(this.maxConcurrentDispatches);
 
     this.globalConfig = {
       high: {
@@ -705,9 +843,23 @@ export class CinemaHarnessRuntime {
             models: Array.isArray(prof.models) ? prof.models.map(String).filter(Boolean) : [],
             envVars: Array.isArray(prof.envVars) ? prof.envVars.map(String) : getProviderEnvVars(prof.id),
             ...(prof.defaultModelId ? { defaultModelId: String(prof.defaultModelId) } : {}),
+            ...(typeof prof.maxConcurrency === "number" && prof.maxConcurrency > 0
+              ? { maxConcurrency: Math.min(32, Math.round(prof.maxConcurrency)) }
+              : {}),
           });
         }
       }
+    }
+    if (
+      typeof prefs.maxConcurrentDispatches === "number" &&
+      Number.isFinite(prefs.maxConcurrentDispatches) &&
+      prefs.maxConcurrentDispatches >= 1
+    ) {
+      this.maxConcurrentDispatches = Math.min(
+        MAX_ALLOWED_CONCURRENT_DISPATCHES,
+        Math.round(prefs.maxConcurrentDispatches),
+      );
+      this.dispatchSemaphore.setLimit(this.maxConcurrentDispatches);
     }
     if (prefs.botEndpoints && typeof prefs.botEndpoints === "object") {
       for (const [botId, cfg] of Object.entries(prefs.botEndpoints)) {
@@ -735,6 +887,7 @@ export class CinemaHarnessRuntime {
           fast: stripApiKey(this.globalConfig.fast),
         },
         botEndpoints,
+        maxConcurrentDispatches: this.maxConcurrentDispatches,
       });
     } catch {
       // non-fatal preference write error
@@ -967,6 +1120,7 @@ export class CinemaHarnessRuntime {
     this.dispatches.clear();
     this.pendingDispatches.clear();
     this.activeDispatchIds.clear();
+    this.queuedDispatches.clear();
 
     if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
 
@@ -1004,9 +1158,23 @@ export class CinemaHarnessRuntime {
             models: Array.isArray(prof.models) ? prof.models.map(String).filter(Boolean) : [],
             envVars: Array.isArray(prof.envVars) ? prof.envVars.map(String) : getProviderEnvVars(prof.id),
             ...(prof.defaultModelId ? { defaultModelId: String(prof.defaultModelId) } : {}),
+            ...(typeof prof.maxConcurrency === "number" && prof.maxConcurrency > 0
+              ? { maxConcurrency: Math.min(32, Math.round(prof.maxConcurrency)) }
+              : {}),
           });
         }
       }
+    }
+    if (
+      typeof state.maxConcurrentDispatches === "number" &&
+      Number.isFinite(state.maxConcurrentDispatches) &&
+      state.maxConcurrentDispatches >= 1
+    ) {
+      this.maxConcurrentDispatches = Math.min(
+        MAX_ALLOWED_CONCURRENT_DISPATCHES,
+        Math.round(state.maxConcurrentDispatches),
+      );
+      this.dispatchSemaphore.setLimit(this.maxConcurrentDispatches);
     }
 
     const prevKeys = new Map<string, string | undefined>();
@@ -1107,6 +1275,7 @@ export class CinemaHarnessRuntime {
       schemaVersion: 1,
       savedAt: Date.now(),
       activePreset: this.activePreset,
+      maxConcurrentDispatches: this.maxConcurrentDispatches,
       globalConfig: {
         high: stripApiKey(this.globalConfig.high),
         fast: stripApiKey(this.globalConfig.fast),
@@ -1286,6 +1455,7 @@ export class CinemaHarnessRuntime {
     baseUrl?: string;
     models?: string[];
     defaultModelId?: string;
+    maxConcurrency?: number;
     apiKey?: string;
     clearApiKey?: boolean;
   }): { ok: boolean; profile?: SafeProviderProfile; error?: string } {
@@ -1302,6 +1472,12 @@ export class CinemaHarnessRuntime {
     const models = Array.isArray(input.models)
       ? Array.from(new Set(input.models.map((m) => String(m).trim()).filter(Boolean)))
       : existing?.models || (seed ? [...seed.defaultModels] : []);
+    const nextMaxConc =
+      input.maxConcurrency !== undefined
+        ? Number.isFinite(Number(input.maxConcurrency)) && Number(input.maxConcurrency) > 0
+          ? Math.min(32, Math.round(Number(input.maxConcurrency)))
+          : undefined
+        : existing?.maxConcurrency;
 
     const profile: ProviderEndpointProfile = {
       id,
@@ -1312,8 +1488,15 @@ export class CinemaHarnessRuntime {
       models,
       envVars: existing?.envVars || getProviderEnvVars(id),
       ...(input.defaultModelId || models[0] ? { defaultModelId: input.defaultModelId || models[0] } : {}),
+      ...(nextMaxConc ? { maxConcurrency: nextMaxConc } : {}),
     };
     this.providerProfiles.set(id, profile);
+
+    if (nextMaxConc && this.providerSemaphores.has(id)) {
+      this.providerSemaphores.get(id)!.setLimit(nextMaxConc);
+    } else if (!nextMaxConc && this.providerSemaphores.has(id)) {
+      this.providerSemaphores.get(id)!.setLimit(64);
+    }
 
     if (input.clearApiKey) {
       this.providerKeys.delete(id);
@@ -1601,6 +1784,342 @@ export class CinemaHarnessRuntime {
     }
   }
 
+  public getProviderConcurrencyLimit(providerId: string): number {
+    const prof = this.providerProfiles.get(providerId.trim());
+    return prof?.maxConcurrency && prof.maxConcurrency > 0 ? prof.maxConcurrency : 0;
+  }
+
+  private getProviderSemaphore(providerId: string, limit: number): AsyncSemaphore {
+    const id = providerId.trim();
+    let sem = this.providerSemaphores.get(id);
+    if (!sem) {
+      sem = new AsyncSemaphore(limit);
+      this.providerSemaphores.set(id, sem);
+    } else if (sem.limit !== limit) {
+      sem.setLimit(limit);
+    }
+    return sem;
+  }
+
+  public getConcurrencySnapshot(): ConcurrencyRuntimeSnapshot {
+    const providerLimits: Record<string, number> = {};
+    for (const [id, prof] of this.providerProfiles) {
+      if (prof.maxConcurrency && prof.maxConcurrency > 0) {
+        providerLimits[id] = prof.maxConcurrency;
+      }
+    }
+    const providerInFlight: Record<string, number> = {};
+    const providerQueued: Record<string, number> = {};
+    for (const [id, sem] of this.providerSemaphores) {
+      if (sem.inFlight > 0) providerInFlight[id] = sem.inFlight;
+      if (sem.queued > 0) providerQueued[id] = sem.queued;
+    }
+    return {
+      maxConcurrentDispatches: this.maxConcurrentDispatches,
+      activeDispatches: this.activeDispatchIds.size,
+      queuedDispatches: this.queuedDispatches.size,
+      queuedBotIds: Array.from(this.queuedDispatches.values()).map((q) => q.botId),
+      providerLimits,
+      providerInFlight,
+      providerQueued,
+    };
+  }
+
+  public updateConcurrencyConfig(patch: {
+    maxConcurrentDispatches?: number;
+    providerLimits?: Record<string, number | null>;
+  }): { ok: boolean; concurrency: ConcurrencyRuntimeSnapshot } {
+    if (
+      typeof patch.maxConcurrentDispatches === "number" &&
+      Number.isFinite(patch.maxConcurrentDispatches)
+    ) {
+      this.maxConcurrentDispatches = Math.max(
+        1,
+        Math.min(MAX_ALLOWED_CONCURRENT_DISPATCHES, Math.round(patch.maxConcurrentDispatches)),
+      );
+      this.dispatchSemaphore.setLimit(this.maxConcurrentDispatches);
+    }
+
+    if (patch.providerLimits && typeof patch.providerLimits === "object") {
+      for (const [rawId, rawLim] of Object.entries(patch.providerLimits)) {
+        const id = rawId.trim();
+        if (!id) continue;
+        const prof = this.providerProfiles.get(id);
+        if (!prof) continue;
+        const cleanLim =
+          typeof rawLim === "number" && Number.isFinite(rawLim) && rawLim > 0
+            ? Math.min(32, Math.round(rawLim))
+            : undefined;
+        if (cleanLim) {
+          prof.maxConcurrency = cleanLim;
+          if (this.providerSemaphores.has(id)) {
+            this.providerSemaphores.get(id)!.setLimit(cleanLim);
+          }
+        } else {
+          delete prof.maxConcurrency;
+          if (this.providerSemaphores.has(id)) {
+            this.providerSemaphores.get(id)!.setLimit(64);
+          }
+        }
+      }
+    }
+
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("state_dirty", { source: "concurrency_updated" });
+    return { ok: true, concurrency: this.getConcurrencySnapshot() };
+  }
+
+  /**
+   * Dedicated per-API-Key concurrency ladder probe:
+   * Fires N simultaneous ultra-lightweight (`maxTokens: 4`) requests at escalating concurrency levels
+   * to measure the exact safe concurrency ceiling of a specific provider/bot API key before hitting 429.
+   */
+  public async testModelConcurrency(input: {
+    botId?: string;
+    provider: string;
+    modelId: string;
+    baseUrl?: string;
+    mode?: ModelEndpointMode;
+    api?: CustomApiProtocol;
+    apiKey?: string;
+    maxProbe?: number;
+    levels?: number[];
+    stopOnRateLimit?: boolean;
+    autoApply?: boolean;
+  }): Promise<ConcurrencyTestResult> {
+    const started = Date.now();
+    const provider = String(input.provider || "").trim();
+    const modelId = String(input.modelId || "").trim();
+    if (!provider || !modelId) {
+      return {
+        ok: false,
+        provider,
+        modelId,
+        keyFingerprint: "missing",
+        testedLevels: [],
+        steps: [],
+        maxSafeConcurrency: 0,
+        recommendedDispatchConcurrency: 1,
+        totalDurationMs: 0,
+        summary: "请先填写提供商与模型 ID",
+        error: "请先填写提供商与模型 ID",
+      };
+    }
+
+    const bot = input.botId ? this.bots.get(input.botId.toUpperCase()) : undefined;
+    const keyInfo = bot
+      ? this.resolveBotKeyInfo(bot, provider)
+      : this.resolveProviderKeyInfo(provider);
+    const effectiveKey = input.apiKey?.trim() || keyInfo.apiKey;
+    if (!effectiveKey) {
+      const err = `未检测到「${provider}」的 API 密钥（也未检测到环境变量 ${keyInfo.envVars.join(" / ") || "API_KEY"}）`;
+      return {
+        ok: false,
+        provider,
+        modelId,
+        keyFingerprint: "missing",
+        testedLevels: [],
+        steps: [],
+        maxSafeConcurrency: 0,
+        recommendedDispatchConcurrency: 1,
+        totalDurationMs: Date.now() - started,
+        summary: err,
+        error: err,
+      };
+    }
+
+    const model = buildPiModel({
+      provider,
+      modelId,
+      baseUrl: input.baseUrl?.trim(),
+      mode: input.mode,
+      api: input.api,
+    });
+    const keyFingerprint = maskKeyFingerprint(
+      effectiveKey,
+      input.apiKey?.trim() ? "input_key" : keyInfo.source,
+    );
+
+    const maxProbe = Math.max(2, Math.min(12, Math.round(input.maxProbe ?? 6)));
+    let levels: number[];
+    if (Array.isArray(input.levels) && input.levels.length > 0) {
+      levels = Array.from(
+        new Set(
+          input.levels
+            .map((n) => Math.max(1, Math.min(12, Math.round(Number(n)))))
+            .filter((n) => Number.isFinite(n)),
+        ),
+      ).sort((a, b) => a - b);
+    } else if (maxProbe <= 6) {
+      levels = Array.from({ length: maxProbe }, (_, i) => i + 1);
+    } else {
+      const base = [1, 2, 3, 4, 5, 6, 8, 10, 12].filter((n) => n <= maxProbe);
+      if (!base.includes(maxProbe)) base.push(maxProbe);
+      levels = base;
+    }
+
+    const stopOnRateLimit = input.stopOnRateLimit !== false;
+    const steps: ConcurrencyStepResult[] = [];
+    let maxSafeConcurrency = 0;
+
+    const runSingleProbe = async (level: number, slotIndex: number): Promise<ConcurrencyProbeOutcome> => {
+      const t0 = Date.now();
+      if (this.concurrencyProbeExecutor) {
+        const res = await this.concurrencyProbeExecutor({
+          provider,
+          modelId,
+          baseUrl: model.baseUrl,
+          apiKey: effectiveKey,
+          level,
+          slotIndex,
+        });
+        return {
+          ...res,
+          latencyMs: res.latencyMs ?? Date.now() - t0,
+        };
+      }
+      try {
+        const resp = await completeSimple(
+          model,
+          {
+            messages: [{ role: "user", content: "1", timestamp: Date.now() }],
+          },
+          {
+            apiKey: effectiveKey,
+            maxTokens: 4,
+            signal: AbortSignal.timeout(20_000),
+          },
+        );
+        const latencyMs = Date.now() - t0;
+        if ((resp as any)?.stopReason === "error" || (resp as any)?.errorMessage) {
+          const errMsg = String((resp as any).errorMessage || "Provider returned error");
+          return {
+            ok: false,
+            rateLimited: isRateLimitMessage(errMsg),
+            latencyMs,
+            error: errMsg,
+          };
+        }
+        return { ok: true, latencyMs };
+      } catch (err) {
+        const latencyMs = Date.now() - t0;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          rateLimited: isRateLimitMessage(errMsg),
+          latencyMs,
+          error: errMsg,
+        };
+      }
+    };
+
+    for (let idx = 0; idx < levels.length; idx++) {
+      const level = levels[idx];
+      if (idx > 0 && !this.concurrencyProbeExecutor) {
+        await new Promise<void>((r) => setTimeout(r, 250));
+      }
+
+      const outcomes = await Promise.all(
+        Array.from({ length: level }, (_, slot) => runSingleProbe(level, slot)),
+      );
+
+      let succeeded = 0;
+      let rateLimited = 0;
+      let failed = 0;
+      let totalLat = 0;
+      let maxLat = 0;
+      let sampleError: string | undefined;
+
+      for (const o of outcomes) {
+        const lat = Math.max(0, Math.round(o.latencyMs ?? 0));
+        totalLat += lat;
+        if (lat > maxLat) maxLat = lat;
+        if (o.ok) {
+          succeeded += 1;
+        } else if (o.rateLimited) {
+          rateLimited += 1;
+          if (!sampleError && o.error) sampleError = o.error.slice(0, 180);
+        } else {
+          failed += 1;
+          if (!sampleError && o.error) sampleError = o.error.slice(0, 180);
+        }
+      }
+
+      steps.push({
+        concurrency: level,
+        succeeded,
+        rateLimited,
+        failed,
+        avgLatencyMs: outcomes.length ? Math.round(totalLat / outcomes.length) : 0,
+        maxLatencyMs: maxLat,
+        ...(sampleError ? { sampleError } : {}),
+      });
+
+      if (succeeded === level && rateLimited === 0 && failed === 0) {
+        maxSafeConcurrency = level;
+      } else if (level === 1 && succeeded === 0) {
+        return {
+          ok: false,
+          provider,
+          modelId,
+          baseUrl: model.baseUrl,
+          keyFingerprint,
+          testedLevels: steps.map((s) => s.concurrency),
+          steps,
+          maxSafeConcurrency: 0,
+          recommendedDispatchConcurrency: 1,
+          totalDurationMs: Date.now() - started,
+          summary: `单并发连通失败：${sampleError || "未知错误"}`,
+          error: sampleError || "单并发连通失败",
+        };
+      } else if (stopOnRateLimit) {
+        break;
+      }
+    }
+
+    const recommendedDispatchConcurrency = Math.max(
+      1,
+      Math.min(
+        MAX_ALLOWED_CONCURRENT_DISPATCHES,
+        maxSafeConcurrency > 1 ? maxSafeConcurrency - 1 : 1,
+      ),
+    );
+
+    if (input.autoApply && maxSafeConcurrency > 0) {
+      this.ensureProviderProfileExists({
+        provider,
+        modelId,
+        baseUrl: model.baseUrl,
+        mode: input.mode,
+        api: input.api,
+      });
+      this.updateConcurrencyConfig({
+        providerLimits: { [provider]: maxSafeConcurrency },
+      });
+    }
+
+    const hitLimit = steps.find((s) => s.rateLimited > 0);
+    const summary = hitLimit
+      ? `实测安全并发上限 ${maxSafeConcurrency}（${hitLimit.concurrency} 并发触发 ${hitLimit.rateLimited} 次 429 限流），建议总控派活并发设为 ${recommendedDispatchConcurrency}（为总控预留 1 槽）`
+      : `已全数通过至 ${maxSafeConcurrency} 并发（无 429 限流），建议总控派活并发设为 ${recommendedDispatchConcurrency}`;
+
+    return {
+      ok: maxSafeConcurrency > 0,
+      provider,
+      modelId,
+      baseUrl: model.baseUrl,
+      keyFingerprint,
+      testedLevels: steps.map((s) => s.concurrency),
+      steps,
+      maxSafeConcurrency,
+      recommendedDispatchConcurrency,
+      totalDurationMs: Date.now() - started,
+      summary,
+    };
+  }
+
   public updateBotConfig(botId: string, patch: BotConfigPatch): { ok: boolean; error?: string } {
     const bot = this.bots.get(botId.toUpperCase());
     if (!bot) return { ok: false, error: `未找到角色：${botId}` };
@@ -1759,6 +2278,7 @@ export class CinemaHarnessRuntime {
       providers: Array.from(this.providerProfiles.values()).map((p) =>
         this.formatSafeProviderProfile(p),
       ),
+      concurrency: this.getConcurrencySnapshot(),
     };
   }
 
@@ -1832,6 +2352,7 @@ export class CinemaHarnessRuntime {
       this.listDispatches(50),
       new Set(this.activeDispatchIds),
       this.activePreset,
+      this.getConcurrencySnapshot(),
     );
   }
 
@@ -2203,27 +2724,56 @@ export class CinemaHarnessRuntime {
     };
 
     if (req.async) {
+      const willQueue = this.dispatchSemaphore.inFlight >= this.dispatchSemaphore.limit;
+      if (willQueue) {
+        this.queuedDispatches.set(dispatchId, {
+          botId: targetBot.role.id,
+          botName: targetBot.role.name,
+          queuedAt: Date.now(),
+        });
+        this.emit("a2a_task", {
+          dispatchId,
+          fromId: parentId,
+          toId: targetBot.role.id,
+          state: "submitted",
+          attempts: 0,
+          ts: Date.now(),
+        });
+        this.emit("state_dirty", { source: "a2a_dispatch_queued", dispatchId, botId: targetBot.role.id });
+      }
       if (parentBot) {
         this.pushEvent(parentBot, {
           kind: "dispatch",
-          title: `并行派活中 · ${targetBot.role.name} (${targetBot.role.id})`,
-          body: `任务已异步派发（${dispatchId}）：\n${taskText}`,
+          title: willQueue
+            ? `并行排队中 · ${targetBot.role.name} (${targetBot.role.id}) [并发上限 ${this.maxConcurrentDispatches}]`
+            : `并行派活中 · ${targetBot.role.name} (${targetBot.role.id})`,
+          body: willQueue
+            ? `当前已有 ${this.dispatchSemaphore.inFlight}/${this.maxConcurrentDispatches} 个子 Agent 正在运行，本任务（${dispatchId}）已进入总控并发队列，空闲槽位释放后自动启动：\n${taskText}`
+            : `任务已异步派发（${dispatchId}）：\n${taskText}`,
           meta: {
             dispatchId,
             botId: targetBot.role.id,
             botName: targetBot.role.name,
             task: taskText,
             async: true,
-            status: "running",
+            status: willQueue ? "queued" : "running",
           },
         });
       }
-      this.activeDispatchIds.add(dispatchId);
-      const p = executeLoop().finally(() => {
-        this.activeDispatchIds.delete(dispatchId);
-        // keep promise in pendingDispatches until waited, but clear activeDispatchIds immediately so settled bots never show as working
-        this.emit("state_dirty", { source: "a2a_dispatch_settled", dispatchId, botId: targetBot.role.id });
-      });
+      const p = (async () => {
+        const release = await this.dispatchSemaphore.acquire();
+        this.queuedDispatches.delete(dispatchId);
+        this.activeDispatchIds.add(dispatchId);
+        this.emit("state_dirty", { source: "a2a_dispatch_started", dispatchId, botId: targetBot.role.id });
+        try {
+          return await executeLoop();
+        } finally {
+          this.activeDispatchIds.delete(dispatchId);
+          release?.();
+          // keep promise in pendingDispatches until waited, but clear activeDispatchIds immediately so settled bots never show as working
+          this.emit("state_dirty", { source: "a2a_dispatch_settled", dispatchId, botId: targetBot.role.id });
+        }
+      })();
       this.pendingDispatches.set(dispatchId, p);
       return {
         ok: true,
@@ -2235,12 +2785,14 @@ export class CinemaHarnessRuntime {
       };
     }
 
+    const releaseSync = await this.dispatchSemaphore.acquire();
     this.activeDispatchIds.add(dispatchId);
     try {
       const result = await executeLoop();
       return { ok: true, async: false, result };
     } finally {
       this.activeDispatchIds.delete(dispatchId);
+      releaseSync?.();
     }
   }
 
@@ -2369,7 +2921,9 @@ export class CinemaHarnessRuntime {
       name: "bash",
       label: "Run Shell Command",
       description:
-        "Run a shell command in PROJECT_ROOT. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ...",
+        process.platform === "win32"
+          ? "Run a shell command in PROJECT_ROOT on Windows (cmd.exe, or PowerShell when using PowerShell cmdlets like Get-ChildItem/Test-Path). Do NOT use POSIX-only commands like ls -la, pwd, or find -maxdepth; prefer .\\venv\\Scripts\\python.exe or PowerShell cmdlets. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ..."
+          : "Run a shell command in PROJECT_ROOT. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ...",
       parameters: Type.Object({
         command: Type.String({ description: "Command line to run in PROJECT_ROOT" }),
       }),
@@ -2377,12 +2931,30 @@ export class CinemaHarnessRuntime {
         const root = getRoot();
         if (!root) throw new Error("No active PROJECT_ROOT selected.");
         const params = rawParams as { command: string };
-        const { stdout, stderr } = await execAsync(params.command, {
-          cwd: root,
-          timeout: 180_000,
-          maxBuffer: 4 * 1024 * 1024,
-          signal,
-        });
+        const cmd = params.command;
+        const looksLikePowerShell =
+          process.platform === "win32" &&
+          !/^\s*powershell(\.exe)?\b/i.test(cmd) &&
+          !/^\s*pwsh(\.exe)?\b/i.test(cmd) &&
+          !cmd.includes("&&") &&
+          /\b(Get-ChildItem|Get-Location|Get-Content|Set-Content|Test-Path|Select-Object|Write-Output|Join-Path|ForEach-Object|Where-Object|Format-Table|New-Item|Remove-Item)\b/i.test(
+            cmd,
+          );
+        const { stdout, stderr } = looksLikePowerShell
+          ? await execFileAsync("powershell.exe", ["-NoProfile", "-Command", cmd], {
+              cwd: root,
+              timeout: 180_000,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+              signal,
+            })
+          : await execAsync(cmd, {
+              cwd: root,
+              timeout: 180_000,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+              signal,
+            });
         const combined = [stdout, stderr].filter(Boolean).join("\n").slice(0, 12000);
         return {
           content: [{ type: "text", text: combined || "(exit 0, no output)" }],
@@ -2451,6 +3023,7 @@ export class CinemaHarnessRuntime {
                   projectRoot: root,
                   dispatchCount: this.directorDispatchCount,
                   dispatchLimit: MAX_DISPATCHES_PER_REQUEST,
+                  concurrency: this.getConcurrencySnapshot(),
                   pendingAsyncDispatches: Array.from(this.pendingDispatches.keys()),
                   crew,
                 },
@@ -2468,7 +3041,7 @@ export class CinemaHarnessRuntime {
       name: "dispatch_bot",
       label: "Dispatch Sub-Bot",
       description:
-        "Assign a focused task to a crew sub-bot (LIGHT, SOUND, CRITIC, BUILDER-A/B/C, or custom builders). Supports async parallel dispatch and automatic completion-gate rework loop.",
+        "Assign a focused task to a crew sub-bot (LIGHT, SOUND, CRITIC, BUILDER-A/B/C, or custom builders). Supports async parallel dispatch paced automatically by the Harness concurrency pool (maxConcurrentDispatches) and per-API-key concurrency limits, plus automatic completion-gate rework loops.",
       parameters: Type.Object({
         botId: Type.String({ description: "Target sub-bot ID (e.g. BUILDER-A, LIGHT, SOUND, CRITIC)" }),
         task: Type.String({ description: "Concrete task brief with target files and acceptance criteria" }),
@@ -2614,6 +3187,29 @@ export class CinemaHarnessRuntime {
         messages: branch.messages,
       },
       transformContext: async (msgs) => compactMessagesForLlm(msgs),
+      streamFn: async (m, ctx, opts) => {
+        const providerId = String(m.provider || bot.providerConfig.provider || "").trim();
+        const limit = this.getProviderConcurrencyLimit(providerId);
+        if (!limit || limit <= 0) {
+          return streamSimple(m, ctx, opts);
+        }
+        const sem = this.getProviderSemaphore(providerId, limit);
+        const release = await sem.acquire(opts?.signal);
+        if (!release) {
+          return streamSimple(m, ctx, opts);
+        }
+        try {
+          const s = streamSimple(m, ctx, opts);
+          s.result().then(
+            () => release(),
+            () => release(),
+          );
+          return s;
+        } catch (err) {
+          release();
+          throw err;
+        }
+      },
       getApiKey: (provider) => this.resolveBotKeyInfo(bot, provider).apiKey,
       toolExecution: "sequential",
       beforeToolCall: async ({ toolCall, args }) => {

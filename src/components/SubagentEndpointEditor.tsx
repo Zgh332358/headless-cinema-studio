@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  Gauge,
   KeyRound,
   Loader2,
   Plus,
@@ -9,11 +10,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { apiJson, isTauriDesktop } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import type {
   BuiltinProviderInfo,
+  ConcurrencyTestResult,
   CustomApiProtocol,
   KeySource,
   ModelCatalogResponse,
@@ -179,6 +182,10 @@ export function SubagentEndpointEditor({
     latencyMs: number;
     message: string;
   } | null>(null);
+  const [probeMax, setProbeMax] = useState(6);
+  const [probingConc, setProbingConc] = useState(false);
+  const [concResult, setConcResult] = useState<ConcurrencyTestResult | null>(null);
+  const [applyingConc, setApplyingConc] = useState(false);
 
   const builtinProviders =
     catalog?.builtinProviders && catalog.builtinProviders.length > 0
@@ -227,6 +234,7 @@ export function SubagentEndpointEditor({
     setDiscoveredModels([]);
     setDiscoverNote(null);
     setTestResult(null);
+    setConcResult(null);
     onChange({
       mode: prof?.mode || (built ? "builtin" : "custom"),
       provider: nextId,
@@ -315,6 +323,76 @@ export function SubagentEndpointEditor({
     }
   };
 
+  const handleTestConcurrency = async () => {
+    setProbingConc(true);
+    setConcResult(null);
+    try {
+      const res = await apiJson<ConcurrencyTestResult>("/api/models/test-concurrency", {
+        method: "POST",
+        body: JSON.stringify({
+          ...(botId ? { botId } : {}),
+          provider: draft.provider.trim(),
+          modelId: draft.modelId.trim(),
+          baseUrl: draft.baseUrl.trim(),
+          mode: draft.mode,
+          api: draft.api,
+          ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+          maxProbe: probeMax,
+          stopOnRateLimit: true,
+        }),
+      });
+      setConcResult(res);
+    } catch (err) {
+      setConcResult({
+        ok: false,
+        provider: draft.provider.trim(),
+        modelId: draft.modelId.trim(),
+        keyFingerprint: "error",
+        testedLevels: [],
+        steps: [],
+        maxSafeConcurrency: 0,
+        recommendedDispatchConcurrency: 1,
+        totalDurationMs: 0,
+        summary: err instanceof Error ? err.message : String(err),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProbingConc(false);
+    }
+  };
+
+  const handleApplyConcurrencyLimit = async (mode: "provider" | "director") => {
+    if (!concResult || concResult.maxSafeConcurrency <= 0) return;
+    setApplyingConc(true);
+    try {
+      const body =
+        mode === "provider"
+          ? { providerLimits: { [concResult.provider]: concResult.maxSafeConcurrency } }
+          : { maxConcurrentDispatches: concResult.recommendedDispatchConcurrency };
+      const res = await apiJson<{ ok: boolean }>("/api/concurrency", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        toast.success(
+          mode === "provider"
+            ? L(
+                `已将「${concResult.provider}」API Key 并发上限设为 ${concResult.maxSafeConcurrency}`,
+                `Set ${concResult.provider} API key max concurrency to ${concResult.maxSafeConcurrency}`,
+              )
+            : L(
+                `已将总控并行派活并发上限设为 ${concResult.recommendedDispatchConcurrency}`,
+                `Set Director dispatch concurrency to ${concResult.recommendedDispatchConcurrency}`,
+              ),
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "应用并发配置失败");
+    } finally {
+      setApplyingConc(false);
+    }
+  };
+
   const handleConfirmAddModel = () => {
     const clean = newModelInput.trim();
     if (!clean) return;
@@ -344,23 +422,54 @@ export function SubagentEndpointEditor({
     <div className="space-y-3.5 rounded-[6px] border border-[#262423] bg-[#100f0f] p-3.5">
       {/* Status & Live Test Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Badge variant={effectiveReady ? "ok" : "warn"}>
-          <KeyRound className="h-2.5 w-2.5" />
-          {draft.apiKey.trim()
-            ? L("将保存新密钥", "New Key Ready to Save")
-            : hasDedicatedKey && !draft.clearApiKey
-              ? L("独立密钥就绪", "Dedicated Key Ready")
-              : formatKeySourceLabel(providerKeySource, lang)}
-        </Badge>
-        <Button
-          size="xs"
-          variant="secondary"
-          onClick={handleTest}
-          disabled={testing || !draft.provider.trim() || !draft.modelId.trim()}
-        >
-          {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wifi className="h-3 w-3" />}
-          {L("测试连通", "Test Connection")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant={effectiveReady ? "ok" : "warn"}>
+            <KeyRound className="h-2.5 w-2.5" />
+            {draft.apiKey.trim()
+              ? L("将保存新密钥", "New Key Ready to Save")
+              : hasDedicatedKey && !draft.clearApiKey
+                ? L("独立密钥就绪", "Dedicated Key Ready")
+                : formatKeySourceLabel(providerKeySource, lang)}
+          </Badge>
+          {matchedProfile?.maxConcurrency && matchedProfile.maxConcurrency > 0 && (
+            <Badge variant="accent" className="font-mono-code">
+              {L(`并发上限 ${matchedProfile.maxConcurrency}`, `Max ${matchedProfile.maxConcurrency}`)}
+            </Badge>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={handleTest}
+            disabled={testing || probingConc || !draft.provider.trim() || !draft.modelId.trim()}
+          >
+            {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wifi className="h-3 w-3" />}
+            {L("测试连通", "Test")}
+          </Button>
+          <select
+            value={probeMax}
+            onChange={(e) => setProbeMax(Number(e.target.value))}
+            title={L("并发阶梯探测上限", "Max concurrency probe level")}
+            className="h-6 rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-1.5 font-mono-code text-[10.5px] text-[#c7c3bc] focus:border-[#d89b60]/70 focus:outline-none"
+          >
+            {[4, 6, 8, 10, 12].map((n) => (
+              <option key={n} value={n} className="bg-[#141312]">
+                1→{n}
+              </option>
+            ))}
+          </select>
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={handleTestConcurrency}
+            disabled={probingConc || testing || !draft.provider.trim() || !draft.modelId.trim()}
+            title={L("对该 API Key 单独发起阶梯并发压测，测出 429 真实上限", "Probe this API key's exact concurrency ceiling")}
+          >
+            {probingConc ? <Loader2 className="h-3 w-3 animate-spin" /> : <Gauge className="h-3 w-3 text-[#d89b60]" />}
+            {probingConc ? L("探测中...", "Probing...") : L("并发测试", "Concurrency Test")}
+          </Button>
+        </div>
       </div>
 
       {/* Unified Provider / Protocol / Base URL fields */}
@@ -633,6 +742,95 @@ export function SubagentEndpointEditor({
             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           )}
           <span className="break-all font-mono-code text-[11px]">{testResult.message}</span>
+        </div>
+      )}
+
+      {concResult && (
+        <div
+          className={cn(
+            "space-y-2 rounded-[5px] border px-3 py-2.5 text-[11px]",
+            concResult.ok
+              ? "border-[#d89b60]/35 bg-[#161412]"
+              : "border-[#d66560]/35 bg-[#d66560]/[0.07]",
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-[#f0eee9]">
+              <Gauge className="h-3.5 w-3.5 text-[#d89b60]" />
+              <span>
+                {L("API Key 并发实测结果", "API Key Concurrency Probe")} ({concResult.keyFingerprint})
+              </span>
+            </div>
+            <span className="font-mono-code text-[10px] text-[#8a867f]">
+              {concResult.totalDurationMs}ms
+            </span>
+          </div>
+
+          {concResult.steps.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {concResult.steps.map((s) => {
+                const clean = s.succeeded === s.concurrency && s.rateLimited === 0 && s.failed === 0;
+                const rl = s.rateLimited > 0;
+                return (
+                  <div
+                    key={s.concurrency}
+                    title={s.sampleError || `${s.succeeded}/${s.concurrency} OK, avg ${s.avgLatencyMs}ms`}
+                    className={cn(
+                      "rounded-[4px] border px-2 py-1 font-mono-code text-[10px]",
+                      clean
+                        ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]"
+                        : rl
+                          ? "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#f0d0a8]"
+                          : "border-[#d66560]/40 bg-[#d66560]/12 text-[#ee908b]",
+                    )}
+                  >
+                    <span className="font-semibold">{s.concurrency}×</span>{" "}
+                    <span>
+                      {s.succeeded}/{s.concurrency}
+                    </span>
+                    {rl ? (
+                      <span className="ml-1 text-[#ee908b]">{s.rateLimited}×429</span>
+                    ) : s.failed > 0 ? (
+                      <span className="ml-1 text-[#ee908b]">{s.failed}×ERR</span>
+                    ) : (
+                      <span className="ml-1 opacity-75">{s.avgLatencyMs}ms</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className={cn("text-[11px]", concResult.ok ? "text-[#dcd9d3]" : "text-[#ee908b]")}>
+            {concResult.summary}
+          </div>
+
+          {concResult.ok && concResult.maxSafeConcurrency > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={applyingConc}
+                onClick={() => void handleApplyConcurrencyLimit("provider")}
+              >
+                {L(
+                  `设为 Key 并发上限 (${concResult.maxSafeConcurrency})`,
+                  `Apply Key Limit (${concResult.maxSafeConcurrency})`,
+                )}
+              </Button>
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={applyingConc}
+                onClick={() => void handleApplyConcurrencyLimit("director")}
+              >
+                {L(
+                  `同步总控派活并发 (${concResult.recommendedDispatchConcurrency})`,
+                  `Set Director Pool (${concResult.recommendedDispatchConcurrency})`,
+                )}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

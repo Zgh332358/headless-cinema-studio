@@ -7,8 +7,11 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Gauge,
   Layers,
+  Minus,
   Network,
+  Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -36,6 +39,7 @@ interface WorkflowGraphPaneProps {
   onSelectBot: (botId: string) => void;
   onConfigureBot: (botId: string) => void;
   onAbortBot: (botId: string) => Promise<void>;
+  onUpdateConcurrency: (patch: { maxConcurrentDispatches?: number }) => Promise<boolean>;
   onSwitchPreset: (preset: CrewPresetId) => Promise<void>;
   onSelectStageTab: (tab: string) => void;
   onRefreshState: () => Promise<void>;
@@ -106,6 +110,7 @@ export function WorkflowGraphPane({
   onSelectBot,
   onConfigureBot,
   onAbortBot,
+  onUpdateConcurrency,
   onSwitchPreset,
   onSelectStageTab,
   onRefreshState,
@@ -270,6 +275,53 @@ export function WorkflowGraphPane({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {/* Director Dispatch Concurrency Stepper */}
+            <div
+              title={L(
+                "总控并行派活并发上限（超出自动排队，防止触发 API 429）",
+                "Director max parallel sub-bot dispatches (excess tasks queue automatically)",
+              )}
+              className="inline-flex items-center rounded-[5px] border border-[#282523] bg-[#0d0c0c] px-1 py-0.5 font-mono-code text-[10px] text-[#c7c3bc]"
+            >
+              <Gauge className="mr-1 h-3 w-3 text-[#d89b60]" />
+              <span className="mr-1 text-[#7c7872]">{L("并发", "Pool")}</span>
+              <button
+                type="button"
+                disabled={(summary.concurrency?.maxConcurrentDispatches ?? 3) <= 1}
+                onClick={() =>
+                  void onUpdateConcurrency({
+                    maxConcurrentDispatches: Math.max(
+                      1,
+                      (summary.concurrency?.maxConcurrentDispatches ?? 3) - 1,
+                    ),
+                  })
+                }
+                className="rounded-[3px] p-0.5 text-[#8a867f] hover:bg-[#1f1d1c] hover:text-[#eceae6] disabled:opacity-30 cursor-pointer"
+                aria-label="decrease concurrency"
+              >
+                <Minus className="h-2.5 w-2.5" />
+              </button>
+              <span className="min-w-[16px] text-center font-semibold tabular-nums text-[#f0d0a8]">
+                {summary.concurrency?.maxConcurrentDispatches ?? 3}
+              </span>
+              <button
+                type="button"
+                disabled={(summary.concurrency?.maxConcurrentDispatches ?? 3) >= 12}
+                onClick={() =>
+                  void onUpdateConcurrency({
+                    maxConcurrentDispatches: Math.min(
+                      12,
+                      (summary.concurrency?.maxConcurrentDispatches ?? 3) + 1,
+                    ),
+                  })
+                }
+                className="rounded-[3px] p-0.5 text-[#8a867f] hover:bg-[#1f1d1c] hover:text-[#eceae6] disabled:opacity-30 cursor-pointer"
+                aria-label="increase concurrency"
+              >
+                <Plus className="h-2.5 w-2.5" />
+              </button>
+            </div>
+
             <div className="inline-flex rounded-[5px] border border-[#282523] bg-[#0d0c0c] p-0.5 font-mono-code text-[10px]">
               <button
                 type="button"
@@ -354,6 +406,14 @@ export function WorkflowGraphPane({
                 <span className="inline-flex items-center gap-1 text-[#e4b584]">
                   <Activity className="h-3 w-3 animate-pulse" />
                   {L(`${activeWorkingCount} 个角色运行中`, `${activeWorkingCount} active`)}
+                  {(summary.concurrency?.queuedDispatches ?? 0) > 0 && (
+                    <span className="ml-1 rounded-[3px] bg-[#d89b60]/15 px-1 text-[#f0d0a8]">
+                      {L(
+                        `排队 ${summary.concurrency!.queuedDispatches}`,
+                        `Queued ${summary.concurrency!.queuedDispatches}`,
+                      )}
+                    </span>
+                  )}
                 </span>
               ) : (
                 <span className="text-[#66635e]">{L("当前空闲待命", "All idle")}</span>
@@ -500,6 +560,27 @@ export function WorkflowGraphPane({
                   ? L("收起运行中列表", "Collapse running list")
                   : L(`展开其余 ${hiddenWorkingCount} 个运行中角色`, `Show ${hiddenWorkingCount} more running`)}
               </button>
+            )}
+
+            {(summary.concurrency?.queuedBotIds?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[5px] border border-[#2a2725] bg-[#161514] px-2.5 py-1.5 font-mono-code text-[10.5px] text-[#b8b4ad]">
+                <span className="text-[#d89b60]">
+                  {L(
+                    `并发排队中（${summary.concurrency!.queuedBotIds.length}）：`,
+                    `Queued (${summary.concurrency!.queuedBotIds.length}):`,
+                  )}
+                </span>
+                {summary.concurrency!.queuedBotIds.map((qid, i) => (
+                  <button
+                    key={`${qid}-${i}`}
+                    type="button"
+                    onClick={() => onSelectBot(qid)}
+                    className="rounded-[3px] border border-[#2e2b29] bg-[#0d0c0c] px-1.5 py-0.5 text-[10px] text-[#dcd9d3] hover:border-[#d89b60]/50 cursor-pointer"
+                  >
+                    {qid}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}

@@ -48,6 +48,7 @@ interface StageCanvasPaneProps {
   onSelectBot: (botId: string) => void;
   onConfigureBot: (botId: string) => void;
   onAbortBot: (botId: string) => Promise<void>;
+  onUpdateConcurrency: (patch: { maxConcurrentDispatches?: number }) => Promise<boolean>;
   onSwitchPreset: (preset: CrewPresetId) => Promise<void>;
   onSelectStageTab: (tab: string) => void;
   onRefreshState: () => Promise<void>;
@@ -385,6 +386,7 @@ export function StageCanvasPane({
   onSelectBot,
   onConfigureBot,
   onAbortBot,
+  onUpdateConcurrency,
   onSwitchPreset,
   onSelectStageTab,
   onRefreshState,
@@ -453,6 +455,7 @@ export function StageCanvasPane({
             onSelectBot={onSelectBot}
             onConfigureBot={onConfigureBot}
             onAbortBot={onAbortBot}
+            onUpdateConcurrency={onUpdateConcurrency}
             onSwitchPreset={onSwitchPreset}
             onSelectStageTab={onSelectStageTab}
             onRefreshState={onRefreshState}

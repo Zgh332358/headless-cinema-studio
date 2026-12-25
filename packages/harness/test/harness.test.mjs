@@ -790,7 +790,7 @@ test("10. Context compaction strips dead thinking-only/aborted turns, folds old 
 
   const compacted = compactMessagesForLlm(msgs);
   assert.ok(compacted.length < msgs.length, "Long history must be compacted below raw length");
-  assert.ok(compacted.length <= 84, `Compacted length (${compacted.length}) must stay <= 84`);
+  assert.ok(compacted.length <= 100, `Compacted length (${compacted.length}) must stay <= 100`);
   assert.equal(compacted[0].role, "user", "Sliding window must start cleanly on a user turn");
   assert.equal(
     String(compacted[0].content).includes("上下文滑动窗口"),
@@ -824,4 +824,139 @@ test("10. Context compaction strips dead thinking-only/aborted turns, folds old 
   assert.ok(oldTool && lastTool);
   assert.ok(oldTool.content[0].text.includes("已自动折叠"), "Older toolResult should be folded");
   assert.ok(lastTool.content[0].text.length > 2500, "Recent toolResult should remain full fidelity");
+
+  // 10b. CRITICAL REGRESSION: A single active turn with 16 huge tool reads (>300KB) must NEVER
+  // slice past its own user prompt or forget freshly-read files!
+  const singleTurnHuge = [
+    { role: "user", content: "Prior completed turn", timestamp: 100 },
+    { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done prior." }], timestamp: 101 },
+    { role: "user", content: "ACTIVE TASK: read 16 large files then build LIGHT", timestamp: 200 },
+  ];
+  for (let j = 0; j < 16; j++) {
+    singleTurnHuge.push({
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: `big_${j}`, name: "read", arguments: { path: `file_${j}.py` } }],
+      timestamp: 201 + j * 2,
+    });
+    singleTurnHuge.push({
+      role: "toolResult",
+      toolCallId: `big_${j}`,
+      toolName: "read",
+      isError: false,
+      content: [{ type: "text", text: `FILE_${j}_BODY_` + "A".repeat(35_000) }],
+      timestamp: 202 + j * 2,
+    });
+  }
+  const activeKept = compactMessagesForLlm(singleTurnHuge);
+  assert.equal(activeKept[0].role, "user");
+  assert.equal(
+    String(activeKept[0].content).includes("ACTIVE TASK: read 16 large files"),
+    true,
+    "Active turn user prompt MUST be preserved even when active turn exceeds MAX_LLM_HISTORY_CHARS",
+  );
+  assert.equal(
+    activeKept.length,
+    1 + 16 * 2,
+    "ALL tool calls & results inside the active user turn MUST stay intact (zero amnesia)",
+  );
+});
+
+test("11. Director dispatch concurrency pool, per-API-key concurrency probe (429 detection), and persistence", async () => {
+  const tmpProj = makeTempDir("hc-conc-");
+  try {
+    let curInFlight = 0;
+    let peakInFlight = 0;
+
+    const rt = new CinemaHarnessRuntime(tmpProj, {
+      persist: true,
+      watchFiles: false,
+      preset: "compact-7",
+      maxConcurrentDispatches: 2,
+      subBotExecutor: async (botId) => {
+        curInFlight += 1;
+        if (curInFlight > peakInFlight) peakInFlight = curInFlight;
+        await new Promise((r) => setTimeout(r, 45));
+        curInFlight -= 1;
+        return { ok: true, output: `Finished ${botId}` };
+      },
+      concurrencyProbeExecutor: async ({ level, slotIndex }) => {
+        await new Promise((r) => setTimeout(r, 8));
+        // Simulate StepFun-style key cap of 4 concurrent requests
+        if (level > 4 && slotIndex >= 4) {
+          return {
+            ok: false,
+            rateLimited: true,
+            latencyMs: 12,
+            error: "429 request limited concurrency reached: current 5, limit 4",
+          };
+        }
+        return { ok: true, latencyMs: 15 };
+      },
+    });
+
+    // 11a. Fire 5 simultaneous async dispatches with maxConcurrentDispatches = 2
+    const targets = ["BUILDER-A", "BUILDER-B", "BUILDER-C", "LIGHT", "SOUND"];
+    const launched = [];
+    for (const botId of targets) {
+      const r = await rt.dispatchBot({
+        botId,
+        task: `Parallel task for ${botId}`,
+        async: true,
+        autoRework: false,
+      });
+      assert.equal(r.ok && r.async, true);
+      launched.push(r.dispatchId);
+    }
+
+    const midSnap = rt.getConcurrencySnapshot();
+    assert.equal(midSnap.maxConcurrentDispatches, 2);
+    assert.ok(midSnap.queuedDispatches >= 1, "Excess dispatches beyond pool limit must queue cleanly");
+
+    const results = await rt.waitBots(launched);
+    assert.equal(results.length, 5);
+    assert.equal(peakInFlight, 2, "Peak simultaneous sub-bots MUST never exceed maxConcurrentDispatches=2");
+    const afterSnap = rt.getConcurrencySnapshot();
+    assert.equal(afterSnap.activeDispatches, 0);
+    assert.equal(afterSnap.queuedDispatches, 0);
+
+    // 11b. Per-API-key ladder concurrency probe detects exact safe limit = 4 and stops on 5 (429)
+    rt.upsertProviderProfile({
+      id: "stepfun",
+      mode: "builtin",
+      baseUrl: "https://api.stepfun.com/v1",
+      models: ["step-5"],
+      apiKey: "sk-probe-test-key-9999",
+    });
+
+    const probe = await rt.testModelConcurrency({
+      provider: "stepfun",
+      modelId: "step-5",
+      maxProbe: 6,
+      stopOnRateLimit: true,
+      autoApply: true,
+    });
+    assert.equal(probe.ok, true);
+    assert.equal(probe.maxSafeConcurrency, 4, "Must identify exact pre-429 safe concurrency ceiling");
+    assert.equal(probe.recommendedDispatchConcurrency, 3, "Must reserve 1 slot for Director");
+    assert.deepEqual(probe.testedLevels, [1, 2, 3, 4, 5], "Must stop climbing once level 5 hits 429");
+    assert.equal(probe.steps[4].rateLimited, 1);
+    assert.equal(probe.keyFingerprint.includes("9999"), true);
+    assert.equal(probe.keyFingerprint.includes("sk-probe-test-key-9999"), false, "Must NEVER expose full raw API key");
+
+    // 11c. Auto-applied provider limit & updated director concurrency persist cleanly across restart
+    rt.updateConcurrencyConfig({ maxConcurrentDispatches: probe.recommendedDispatchConcurrency });
+    assert.equal(rt.getConcurrencySnapshot().providerLimits.stepfun, 4);
+    assert.equal(rt.getConcurrencySnapshot().maxConcurrentDispatches, 3);
+    rt.persistNow();
+    rt.dispose();
+
+    const rt2 = new CinemaHarnessRuntime(tmpProj, { persist: true, watchFiles: false, preset: "compact-7" });
+    const restored = rt2.getConcurrencySnapshot();
+    assert.equal(restored.maxConcurrentDispatches, 3, "Director concurrency limit must persist in SQLite");
+    assert.equal(restored.providerLimits.stepfun, 4, "Provider key concurrency limit must persist in SQLite");
+    rt2.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
 });

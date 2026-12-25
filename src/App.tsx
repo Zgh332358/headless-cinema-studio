@@ -657,6 +657,43 @@ export default function App() {
     }
   };
 
+  const handleUpdateConcurrency = async (patch: {
+    maxConcurrentDispatches?: number;
+    providerLimits?: Record<string, number | null>;
+  }): Promise<boolean> => {
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        error?: string;
+        config?: SafeModelConfig;
+        catalog?: ModelCatalogResponse;
+        workflow?: WorkflowGraphSnapshot;
+      }>("/api/concurrency", {
+        method: "POST",
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) {
+        toast.error(res.error || "更新并发配置失败");
+        return false;
+      }
+      if (res.config) setConfig(res.config);
+      if (res.catalog) setCatalog(res.catalog);
+      if (res.workflow) setWorkflow(res.workflow);
+      if (typeof patch.maxConcurrentDispatches === "number") {
+        toast.success(`总控并行派活并发上限已调整为 ${patch.maxConcurrentDispatches}`);
+      } else if (patch.providerLimits) {
+        const summary = Object.entries(patch.providerLimits)
+          .map(([k, v]) => `${k}=${v || "不限"}`)
+          .join(", ");
+        toast.success(`已更新提供商 API Key 并发上限（${summary}）`);
+      }
+      return true;
+    } catch (err) {
+      toast.error(`更新并发配置失败：${err instanceof Error ? err.message : "服务不可用"}`);
+      return false;
+    }
+  };
+
   const handleDeleteProvider = async (providerId: string): Promise<boolean> => {
     try {
       const res = await apiJson<{
@@ -876,6 +913,7 @@ export default function App() {
               onSelectBot={handleSelectBot}
               onConfigureBot={handleOpenBotConfig}
               onAbortBot={handleAbortBot}
+              onUpdateConcurrency={handleUpdateConcurrency}
               onSwitchPreset={handleSwitchPreset}
               onSelectStageTab={setActiveStageTab}
               onRefreshState={refreshState}
@@ -940,6 +978,7 @@ export default function App() {
         onDeleteProvider={handleDeleteProvider}
         onSaveBotConfig={handleSaveBotConfig}
         onResetBotConfig={handleResetBotConfig}
+        onUpdateConcurrency={handleUpdateConcurrency}
       />
 
       <NewProjectDialog
