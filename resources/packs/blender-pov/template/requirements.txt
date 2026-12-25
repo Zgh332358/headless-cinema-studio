@@ -1,0 +1,8 @@
+# Core scientific, vision, and audio stack for headless multi-agent film pipeline
+numpy>=2.0.0
+scipy>=1.14.0
+pillow>=10.4.0
+opencv-python>=4.10.0
+OpenEXR>=3.3.0
+soundfile>=0.12.1
+pyloudnorm>=0.1.1

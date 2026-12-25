@@ -1,0 +1,302 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { BotRole, CheckAreaSummary, GuardrailResult } from "./types.js";
+
+function toPosixRel(projectRoot: string, targetPath: string): { inside: boolean; rel: string; abs: string } {
+  const rootAbs = path.resolve(projectRoot);
+  const abs = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(rootAbs, targetPath);
+  const relRaw = path.relative(rootAbs, abs);
+  const inside = relRaw === "" || (!relRaw.startsWith("..") && !path.isAbsolute(relRaw));
+  const rel = relRaw.replace(/\\/g, "/");
+  return { inside, rel, abs };
+}
+
+/** HOOK 1: Code-Enforced Write Path Fence */
+export function checkPathFence(projectRoot: string, role: BotRole, targetPath: string): GuardrailResult {
+  const { inside, rel, abs } = toPosixRel(projectRoot, targetPath);
+  if (!inside) {
+    return {
+      ok: false,
+      code: "PATH_FENCE_OUTSIDE_ROOT",
+      reason: `[写路径围栏已拦截] ${role.name} (${role.id}) 试图越界写入项目根目录外路径：${targetPath}`,
+      details: { role: role.id, targetPath, resolved: abs },
+    };
+  }
+
+  const normRel = rel.replace(/^\.\//, "");
+  const lowerRel = normRel.toLowerCase();
+
+  if (role.id !== "DIRECTOR" && (lowerRel === "render/approved" || lowerRel === "render/scene")) {
+    return {
+      ok: false,
+      code: "PATH_FENCE_APPROVAL_LOCK",
+      reason: `[写路径围栏已拦截] 仅总控导演 + 人工审批门禁可修改 ${normRel}。`,
+      details: { role: role.id, rel: normRel },
+    };
+  }
+
+  const allowed = role.allowedWritePrefixes.some((prefix) => {
+    const p = prefix.replace(/\\/g, "/").toLowerCase();
+    return p.endsWith("/") ? lowerRel.startsWith(p) : lowerRel === p;
+  });
+
+  if (!allowed) {
+    return {
+      ok: false,
+      code: "PATH_FENCE_VIOLATION",
+      reason: `[写路径围栏已拦截] ${role.name} (${role.id}) 无权写入 "${normRel}"。允许写入白名单：${role.allowedWritePrefixes.join("、")}`,
+      details: { role: role.id, rel: normRel, allowedWritePrefixes: role.allowedWritePrefixes },
+    };
+  }
+
+  return { ok: true, code: "PATH_OK", reason: `允许 ${role.name} 写入：${normRel}`, details: { rel: normRel } };
+}
+
+/** HOOK 2: Code-Enforced Command Fence */
+export function checkCommandFence(role: BotRole, command: string): GuardrailResult {
+  const cmd = command.trim();
+  const lower = cmd.toLowerCase();
+
+  if (/\b(taskkill|stop-process|pkill|killall)\b/i.test(cmd) || /\bkill\s+-9\b/i.test(cmd)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_PROCESS_KILL",
+      reason: `[命令围栏已拦截] 无头影棚严格禁止强杀进程（taskkill / Stop-Process / kill -9）。`,
+      details: { role: role.id, command: cmd },
+    };
+  }
+
+  const invokesBlender = /(^|[;&|\s"'])blender(\.exe)?(\s|$|")/i.test(cmd);
+  if (invokesBlender) {
+    const usesQueue = /tools[\\/]+q\.py\s+(cpu|gpu)\b/i.test(cmd);
+    if (!usesQueue) {
+      return {
+        ok: false,
+        code: "COMMAND_FENCE_BYPASS_QUEUE",
+        reason: `[命令围栏已拦截] 检测到绕过队列裸跑 Blender！所有 Blender 运行必须通过 tools/q.py cpu -- blender -b -Y --factory-startup ... 或 tools/q.py gpu -- ... 执行。`,
+        details: { role: role.id, command: cmd },
+      };
+    }
+    if (!/\s-b(\s|$)/.test(cmd) && !/\s--background(\s|$)/.test(cmd)) {
+      return {
+        ok: false,
+        code: "COMMAND_FENCE_GUI_BLENDER",
+        reason: `[命令围栏已拦截] 禁止启动图形界面 Blender，必须附带 -b（后台无头模式）。`,
+        details: { role: role.id, command: cmd },
+      };
+    }
+    if (!/\s-Y(\s|$)/.test(cmd) && !/\s--disable-autoexec(\s|$)/.test(cmd)) {
+      return {
+        ok: false,
+        code: "COMMAND_FENCE_MISSING_SAFE_Y",
+        reason: `[命令围栏已拦截] 启动 Blender 必须附带 -Y 参数以禁用自动脚本执行。`,
+        details: { role: role.id, command: cmd },
+      };
+    }
+  }
+
+  if (role.id !== "DIRECTOR" && role.id !== "ASM" && /render[\\/]+(freeze|batch)\.py/i.test(cmd)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_DIRECTOR_ONLY",
+      reason: `[命令围栏已拦截] 仅总控导演（DIRECTOR）或总装技师（ASM）可执行 render/freeze.py 或 render/batch.py。`,
+      details: { role: role.id, command: cmd },
+    };
+  }
+
+  if (role.id === "CRITIC" && /work[\\/]+[^\\/\s]+[\\/]+build\.py/i.test(cmd)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_CRITIC_READONLY",
+      reason: `[命令围栏已拦截] 对抗审片角色（CRITIC）对场景严格只读，严禁运行任何 build.py。`,
+      details: { role: role.id, command: cmd },
+    };
+  }
+
+  if (role.id === "SOUND" && /\bnp\.sin\b|\bsignal\.chirp\b/i.test(lower)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_NO_SYNTH_AUDIO",
+      reason: `[命令围栏已拦截] 检测到程序化合成音频原语！SOUND 必须 100% 使用 assets/audio/ 下的真实录音。`,
+      details: { role: role.id, command: cmd },
+    };
+  }
+
+  return { ok: true, code: "CMD_OK", reason: `允许 ${role.name} 执行命令` };
+}
+
+export function parseCheckReport(projectRoot: string, area: string): CheckAreaSummary {
+  const blendPath = path.join(projectRoot, "publish", `${area}.blend`);
+  const checkPath = path.join(projectRoot, "board", "check", `${area}.txt`);
+  const blendExists = fs.existsSync(blendPath);
+  const blendSizeMb = blendExists ? Number((fs.statSync(blendPath).size / (1024 * 1024)).toFixed(2)) : 0;
+
+  if (!fs.existsSync(checkPath)) {
+    return {
+      area,
+      status: "MISSING",
+      failCount: 0,
+      warnCount: 0,
+      blendExists,
+      blendSizeMb,
+      checkReportPath: `board/check/${area}.txt`,
+      highlights: ["尚未生成体检报告"],
+    };
+  }
+
+  const raw = fs.readFileSync(checkPath, "utf-8");
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let failCount = 0;
+  let warnCount = 0;
+  const highlights: string[] = [];
+
+  for (const line of lines) {
+    const m = line.match(/(\d+)\s+FAIL,\s*(\d+)\s+WARN/i);
+    if (m) {
+      failCount = Number(m[1]);
+      warnCount = Number(m[2]);
+    }
+    if (/^(FAIL|WARN|\s*-\s*\[?(FAIL|WARN))/i.test(line) || /FAIL:|WARN:|RESULT:|SUMMARY:/i.test(line)) {
+      highlights.push(line);
+    }
+  }
+
+  if (failCount === 0 && warnCount === 0) {
+    for (const line of lines) {
+      if (/^FAIL\b|\[FAIL\]/i.test(line)) failCount++;
+      if (/^WARN\b|\[WARN\]/i.test(line)) warnCount++;
+    }
+  }
+
+  const status: CheckAreaSummary["status"] =
+    !blendExists || failCount > 0 ? "FAIL" : warnCount > 0 ? "WARN" : "PASS";
+
+  return {
+    area,
+    status,
+    failCount,
+    warnCount,
+    blendExists,
+    blendSizeMb,
+    checkReportPath: `board/check/${area}.txt`,
+    highlights: highlights.slice(0, 8),
+  };
+}
+
+/** HOOK 3: Code-Enforced Completion Gate */
+export function checkCompletionGate(projectRoot: string, role: BotRole): GuardrailResult {
+  if (role.requiredGate === "none") {
+    return { ok: true, code: "GATE_OK", reason: "当前角色无需强制区域完工门禁。" };
+  }
+
+  if (role.requiredGate === "script_gate") {
+    const sp = path.join(projectRoot, "script", "SCREENPLAY.md");
+    const altSp = path.join(projectRoot, "SCREENPLAY.md");
+    if (!fs.existsSync(sp) && !fs.existsSync(altSp)) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: `[完工门禁打回] 编剧（${role.id}）尚未产出 script/SCREENPLAY.md 剧本文件。`,
+        details: { failures: ["缺少 script/SCREENPLAY.md"] },
+      };
+    }
+    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "编剧剧本（script/SCREENPLAY.md）已锁定，可移交导演拆解。" };
+  }
+
+  if (role.requiredGate === "breakdown_gate") {
+    const failures: string[] = [];
+    if (!fs.existsSync(path.join(projectRoot, "CONTRACT.md"))) failures.push("缺少 CONTRACT.md");
+    if (!fs.existsSync(path.join(projectRoot, "script", "SHOTLIST.md")) && !fs.existsSync(path.join(projectRoot, "core", "layout.py"))) {
+      failures.push("缺少 script/SHOTLIST.md 或 core/layout.py");
+    }
+    if (failures.length > 0) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: `[完工门禁打回] 导演剧本拆解未完成：${failures.join("；")}`,
+        details: { failures },
+      };
+    }
+    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "导演分镜拆解与空间契约（CONTRACT.md）已就绪。" };
+  }
+
+  if (role.requiredGate === "asm_gate") {
+    const hasGrey = fs.existsSync(path.join(projectRoot, "stills", "greybox"));
+    const hasAsm = fs.existsSync(path.join(projectRoot, "stills", "ASM"));
+    if (!hasGrey && !hasAsm) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: "[完工门禁打回] 总装技师（ASM）尚未渲染 stills/greybox/ 或 stills/ASM/ 样片静帧。",
+        details: { failures: ["缺少 stills/greybox/ 或 stills/ASM/ 样片输出"] },
+      };
+    }
+    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "总装与样片技师（ASM）合帧样片已就绪，可进入 CRITIC 对抗审片。" };
+  }
+
+  if (role.requiredGate === "blender_check") {
+    const failures: string[] = [];
+    const reports: CheckAreaSummary[] = [];
+    for (const area of role.areas) {
+      const rep = parseCheckReport(projectRoot, area);
+      reports.push(rep);
+      if (!rep.blendExists) {
+        failures.push(`${area}: 缺少 publish/${area}.blend`);
+      } else if (rep.status === "MISSING") {
+        failures.push(`${area}: 缺少 board/check/${area}.txt（请先运行 core/check.py -- ${area}）`);
+      } else if (rep.failCount > 0) {
+        failures.push(`${area}: board/check/${area}.txt 仍有 ${rep.failCount} 项 FAIL`);
+      }
+    }
+    if (failures.length > 0) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: `[完工门禁打回] ${role.name} (${role.id}) 尚未通过验收：${failures.join("；")}`,
+        details: { failures, reports },
+      };
+    }
+    return {
+      ok: true,
+      code: "COMPLETION_GATE_PASSED",
+      reason: `${role.name} (${role.id}) 已通过零 GPU 体检门禁（${role.areas.join("、")} 全部 0 FAIL）。`,
+      details: { reports },
+    };
+  }
+
+  if (role.requiredGate === "audio_check") {
+    const wav = path.join(projectRoot, "audio", "mix.wav");
+    const spec = path.join(projectRoot, "audio", "mix_spec.png");
+    const failures: string[] = [];
+    if (!fs.existsSync(wav)) failures.push("缺少 audio/mix.wav");
+    if (!fs.existsSync(spec)) failures.push("缺少 audio/mix_spec.png（请先运行 audio/check.py）");
+    if (failures.length > 0) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: `[完工门禁打回] 声音设计（SOUND）尚未通过验收：${failures.join("；")}`,
+        details: { failures },
+      };
+    }
+    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "声音设计（SOUND）已通过 audio/mix.wav 与频谱图门禁。" };
+  }
+
+  if (role.requiredGate === "critic_verdict") {
+    const notes = path.join(projectRoot, "review", "NOTES.md");
+    const score = path.join(projectRoot, "review", "SCOREBOARD.md");
+    const failures: string[] = [];
+    if (!fs.existsSync(notes)) failures.push("缺少 review/NOTES.md");
+    if (!fs.existsSync(score)) failures.push("缺少 review/SCOREBOARD.md");
+    if (failures.length > 0) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_FAILED",
+        reason: `[完工门禁打回] 对抗审片（CRITIC）尚未输出完整审片文件：${failures.join("；")}`,
+        details: { failures },
+      };
+    }
+    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "对抗审片（CRITIC）审片记分牌与笔记已核验。" };
+  }
+
+  return { ok: true, code: "GATE_OK", reason: "门禁通过。" };
+}

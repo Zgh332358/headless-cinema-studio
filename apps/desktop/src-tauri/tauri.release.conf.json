@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../resources/packs": "packs",
+      "../../../packages/harness/dist": "harness/dist",
+      "resources/node": "node"
+    }
+  }
+}

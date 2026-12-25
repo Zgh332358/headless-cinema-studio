@@ -1,0 +1,74 @@
+{
+  "project_name": "yard-to-living-pov",
+  "description": "10-agent headless Blender Cycles photoreal first-person film: Backyard -> Back Door -> Living Room (15s, 450 frames).",
+  "blender_exe": "",
+  "ffmpeg_exe": "",
+  "hardware": {
+    "gpu_slots": 1,
+    "cpu_slots": 4,
+    "min_free_ram_gb": {
+      "gpu": 10,
+      "cpu": 6
+    },
+    "min_commit_gb": {
+      "gpu": 16,
+      "cpu": 6
+    },
+    "reserve_disk_gb": 20,
+    "cycles_device": "OPTIX"
+  },
+  "film": {
+    "fps": 30,
+    "duration_seconds": 15,
+    "frames": 450,
+    "width": 1920,
+    "height": 1080,
+    "default_spp": {
+      "draft": 32,
+      "still": 64,
+      "final": 48
+    }
+  },
+  "agents": [
+    "MANAGER",
+    "ASM",
+    "LIGHT",
+    "SHELL",
+    "EXTERIOR",
+    "DOOR",
+    "LIVING",
+    "LAWN",
+    "TREES_YARD",
+    "CAMERA_VISION",
+    "SOUND",
+    "CRITIC"
+  ],
+  "scene_areas": [
+    "SHELL",
+    "EXTERIOR",
+    "DOOR",
+    "LIVING",
+    "LAWN",
+    "TREES_YARD",
+    "LIGHT"
+  ],
+  "area_bounds": {
+    "SHELL": [-4.5, 4.8, -8.5, 0.3, -0.5, 3.2],
+    "EXTERIOR": [-7.5, 8.0, -9.0, 4.2, -1.2, 6.5],
+    "DOOR": [-1.2, 1.5, -1.4, 0.5, -0.3, 2.5],
+    "LIVING": [-3.8, 4.2, -5.5, 0.1, -0.1, 2.7],
+    "LAWN": [-9.0, 9.0, 2.8, 17.5, -1.0, 0.8],
+    "TREES_YARD": [-16.0, 16.0, -1.0, 24.0, -1.2, 14.0],
+    "LIGHT": [-900.0, 900.0, -900.0, 900.0, -900.0, 900.0]
+  },
+  "area_budgets": {
+    "SHELL": {"max_unique_tri_m": 1.5, "max_instances_k": 10.0, "max_texture_mb": 600.0, "max_file_mb": 300.0},
+    "EXTERIOR": {"max_unique_tri_m": 1.5, "max_instances_k": 20.0, "max_texture_mb": 600.0, "max_file_mb": 300.0},
+    "DOOR": {"max_unique_tri_m": 0.8, "max_instances_k": 2.0, "max_texture_mb": 300.0, "max_file_mb": 150.0},
+    "LIVING": {"max_unique_tri_m": 3.0, "max_instances_k": 20.0, "max_texture_mb": 900.0, "max_file_mb": 350.0},
+    "LAWN": {"max_unique_tri_m": 3.5, "max_instances_k": 1200.0, "max_texture_mb": 500.0, "max_file_mb": 300.0},
+    "TREES_YARD": {"max_unique_tri_m": 4.5, "max_instances_k": 800.0, "max_texture_mb": 700.0, "max_file_mb": 350.0},
+    "LIGHT": {"max_unique_tri_m": 0.1, "max_instances_k": 1.0, "max_texture_mb": 600.0, "max_file_mb": 150.0}
+  },
+  "key_frames": [1, 60, 120, 180, 240, 300, 360, 420]
+}

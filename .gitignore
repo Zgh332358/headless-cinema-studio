@@ -1,0 +1,20 @@
+# Dependencies & build outputs
+node_modules/
+packages/harness/dist/
+web/
+dist/
+
+# Desktop Rust build & staged runtime binaries (never commit large binaries)
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/resources/node/
+apps/desktop/src-tauri/resources/harness/
+
+# Local studio state, promo build scripts & OS files
+.studio/
+scripts/videos/
+docs/videos/_build/
+docs/videos/_build_v1/
+docs/videos/_clips/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,2861 @@
+import { exec, execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import {
+  Agent,
+  type AgentEvent,
+  type AgentMessage,
+  type AgentTool,
+  type ThinkingLevel,
+} from "@mariozechner/pi-agent-core";
+import {
+  Type,
+  completeSimple,
+  getEnvApiKey,
+  getModels,
+  getProviders,
+  type ImageContent,
+  type Model,
+} from "@mariozechner/pi-ai";
+import {
+  buildA2AAgentCards,
+  buildOrchestratorAgentCard,
+  buildWorkflowGraph,
+  checkWaveDependencies,
+  mapDispatchToA2AState,
+  type BotWorkflowSource,
+} from "./a2a.js";
+import {
+  checkCommandFence,
+  checkCompletionGate,
+  checkPathFence,
+  parseCheckReport,
+} from "./guardrails.js";
+import { readUserPrefs, writeUserPrefs } from "./host.js";
+import { CinemaPipelineRunner, resolveProjectPython } from "./pipeline.js";
+import type { ProjectSnapshot } from "./project-state.js";
+import {
+  createCustomBuilderRole,
+  getAllBuiltinRoles,
+  loadPackRoster,
+  loadRoleSkillPrompt,
+} from "./roles.js";
+import { SqliteHarnessStore, stripApiKey, stripImagePayloads } from "./sqlite-store.js";
+import type {
+  A2AAgentCard,
+  AddBuilderBotInput,
+  BotBranch,
+  BotConfigPatch,
+  BotRole,
+  BotRuntimeStatus,
+  ConsoleEvent,
+  CrewPresetId,
+  CustomApiProtocol,
+  DispatchRecord,
+  DispatchRunResult,
+  GuardrailResult,
+  KeySource,
+  ModelEndpointMode,
+  PersistedHarnessState,
+  PipelineRunRequest,
+  PipelineTaskId,
+  PromptImageInput,
+  ProviderConfig,
+  ProviderEndpointProfile,
+  SafeProviderProfile,
+  WorkflowGraphSnapshot,
+} from "./types.js";
+import { ProjectFileWatcher } from "./watcher.js";
+
+const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+export const MAX_DISPATCHES_PER_REQUEST = 20;
+export const DISPATCH_SUMMARY_MAX_CHARS = 4000;
+export const IMAGE_COMPRESS_THRESHOLD_BYTES = 300 * 1024;
+
+export interface BotRuntimeState {
+  role: BotRole;
+  status: BotRuntimeStatus;
+  activeBranchId: string;
+  branches: Map<string, BotBranch>;
+  agent: Agent | null;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  guardrailBlocks: number;
+  lastError: string | null;
+  hasCustomModel: boolean;
+  providerConfig: ProviderConfig;
+  thinkingLevel: ThinkingLevel;
+  extraSystemPrompt: string;
+}
+
+export interface DispatchRequest {
+  botId: string;
+  task: string;
+  async?: boolean;
+  autoRework?: boolean;
+  maxReworkRounds?: number;
+  parentBotId?: string;
+}
+
+export interface SubBotExecutionResult {
+  ok: boolean;
+  output: string;
+  error?: string;
+}
+
+export interface HarnessRuntimeOptions {
+  persist?: boolean;
+  watchFiles?: boolean;
+  syncGlobalPrefs?: boolean;
+  packId?: string;
+  preset?: CrewPresetId;
+  /** Optional hook used by tests to run sub-bot turns deterministically without a live LLM API key. */
+  subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+}
+
+type SseListener = (payload: { type: string; data: unknown }) => void;
+
+function uid(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+interface BuiltinProviderSeed {
+  id: string;
+  label: string;
+  baseUrl: string;
+  envVars: string[];
+  defaultModels: string[];
+  api?: CustomApiProtocol;
+}
+
+const CURATED_BUILTIN_PROVIDERS: BuiltinProviderSeed[] = [
+  {
+    id: "stepfun",
+    label: "阶跃星辰 StepFun",
+    baseUrl: "https://api.stepfun.com/v1",
+    envVars: ["STEPFUN_API_KEY", "STEP_API_KEY"],
+    defaultModels: ["step-5", "step-2-mini", "step-2-16k", "step-1v-8k"],
+    api: "openai-completions",
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    envVars: ["DEEPSEEK_API_KEY"],
+    defaultModels: ["deepseek-reasoner", "deepseek-chat"],
+    api: "openai-completions",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    envVars: ["OPENAI_API_KEY"],
+    defaultModels: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "o4-mini"],
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic Claude",
+    baseUrl: "https://api.anthropic.com",
+    envVars: ["ANTHROPIC_API_KEY"],
+    defaultModels: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+    api: "anthropic-messages",
+  },
+  {
+    id: "google",
+    label: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    defaultModels: ["gemini-2.5-pro", "gemini-2.5-flash"],
+  },
+  {
+    id: "moonshotai-cn",
+    label: "Moonshot / Kimi (国内)",
+    baseUrl: "https://api.moonshot.cn/v1",
+    envVars: ["MOONSHOT_API_KEY"],
+    defaultModels: ["kimi-k2-0711-preview", "moonshot-v1-auto"],
+    api: "openai-completions",
+  },
+  {
+    id: "kimi-coding",
+    label: "Kimi Coding",
+    baseUrl: "https://api.kimi.com/coding/v1",
+    envVars: ["KIMI_API_KEY"],
+    defaultModels: ["kimi-for-coding"],
+    api: "anthropic-messages",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    envVars: ["OPENROUTER_API_KEY"],
+    defaultModels: ["anthropic/claude-sonnet-4", "openai/gpt-4.1", "deepseek/deepseek-r1"],
+    api: "openai-completions",
+  },
+  {
+    id: "minimax-cn",
+    label: "MiniMax (国内)",
+    baseUrl: "https://api.minimaxi.com/v1",
+    envVars: ["MINIMAX_CN_API_KEY", "MINIMAX_API_KEY"],
+    defaultModels: ["MiniMax-M1", "MiniMax-Text-01"],
+  },
+  {
+    id: "xai",
+    label: "xAI Grok",
+    baseUrl: "https://api.x.ai/v1",
+    envVars: ["XAI_API_KEY"],
+    defaultModels: ["grok-3", "grok-3-mini"],
+    api: "openai-completions",
+  },
+  {
+    id: "groq",
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    envVars: ["GROQ_API_KEY"],
+    defaultModels: ["llama-3.3-70b-versatile"],
+    api: "openai-completions",
+  },
+  {
+    id: "mistral",
+    label: "Mistral",
+    baseUrl: "https://api.mistral.ai/v1",
+    envVars: ["MISTRAL_API_KEY"],
+    defaultModels: ["mistral-large-latest"],
+  },
+  {
+    id: "ollama",
+    label: "Ollama 本地模型",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    envVars: [],
+    defaultModels: ["qwen2.5-coder:32b", "qwen3:32b", "deepseek-r1:32b"],
+    api: "openai-completions",
+  },
+];
+
+const CURATED_PROVIDER_MAP = new Map(CURATED_BUILTIN_PROVIDERS.map((p) => [p.id, p]));
+
+export function getProviderEnvVars(provider: string): string[] {
+  const seed = CURATED_PROVIDER_MAP.get(provider);
+  if (seed) return seed.envVars;
+  const fallbackMap: Record<string, string[]> = {
+    "amazon-bedrock": ["AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID"],
+    "azure-openai-responses": ["AZURE_OPENAI_API_KEY"],
+    cerebras: ["CEREBRAS_API_KEY"],
+    fireworks: ["FIREWORKS_API_KEY"],
+    huggingface: ["HF_TOKEN"],
+    minimax: ["MINIMAX_API_KEY"],
+    moonshotai: ["MOONSHOT_API_KEY"],
+    zai: ["ZAI_API_KEY"],
+  };
+  return fallbackMap[provider] || [`${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`];
+}
+
+function getDefaultBaseUrl(provider: string): string {
+  const seed = CURATED_PROVIDER_MAP.get(provider);
+  if (seed?.baseUrl) return seed.baseUrl;
+  const knownProviders = getProviders() as string[];
+  if (knownProviders.includes(provider)) {
+    const models = getModels(provider as any);
+    if (models[0]?.baseUrl) return String(models[0].baseUrl);
+  }
+  return "";
+}
+
+function getBuiltinModelIds(provider: string): string[] {
+  const set = new Set<string>();
+  const seed = CURATED_PROVIDER_MAP.get(provider);
+  if (seed) {
+    for (const m of seed.defaultModels) set.add(m);
+  }
+  const knownProviders = getProviders() as string[];
+  if (knownProviders.includes(provider)) {
+    for (const m of getModels(provider as any)) {
+      if (m?.id) set.add(m.id);
+    }
+  }
+  return Array.from(set);
+}
+
+function buildPiModel(cfg: ProviderConfig): Model<any> {
+  const customBaseUrl = cfg.baseUrl?.trim();
+  const isCustomMode = cfg.mode === "custom";
+  const knownProviders = getProviders() as string[];
+
+  if (!isCustomMode && knownProviders.includes(cfg.provider)) {
+    const models = getModels(cfg.provider as any);
+    const exact = models.find((m) => m.id === cfg.modelId);
+    if (exact) {
+      return {
+        ...exact,
+        ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
+        ...(cfg.api ? { api: cfg.api } : {}),
+      };
+    }
+    if (models.length > 0 && !cfg.api) {
+      return {
+        ...models[0],
+        id: cfg.modelId,
+        name: cfg.modelId,
+        ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
+      };
+    }
+  }
+
+  const seed = CURATED_PROVIDER_MAP.get(cfg.provider);
+  const api = cfg.api || seed?.api || "openai-completions";
+  const baseUrl = customBaseUrl || getDefaultBaseUrl(cfg.provider) || "https://api.stepfun.com/v1";
+
+  return {
+    id: cfg.modelId,
+    name: `${cfg.provider}/${cfg.modelId}`,
+    api,
+    provider: cfg.provider as any,
+    baseUrl,
+    reasoning: false,
+    input: ["text", "image"],
+    cost: { input: 0.5, output: 1.5, cacheRead: 0.1, cacheWrite: 0.5 },
+    contextWindow: 128000,
+    maxTokens: 8192,
+  };
+}
+
+export function resolveEnvKey(provider: string, explicitKey?: string): string | undefined {
+  if (explicitKey && explicitKey.trim()) return explicitKey.trim();
+  if (provider === "ollama") return "ollama";
+  for (const envName of getProviderEnvVars(provider)) {
+    const val = process.env[envName]?.trim();
+    if (val) return val;
+  }
+  try {
+    const piKey = getEnvApiKey(provider as any);
+    if (piKey && piKey.trim()) return piKey.trim();
+  } catch {
+    // ignore unknown custom provider
+  }
+  return undefined;
+}
+
+/**
+ * Extract the first meaningful conclusion line and enforce the 4000-char summary cap
+ * with an explicit `read_dispatch_output(dispatchId)` continuation pointer.
+ */
+export function formatDispatchSummary(
+  fullOutput: string,
+  dispatchId: string,
+  maxChars = DISPATCH_SUMMARY_MAX_CHARS,
+): { firstLine: string; summary: string; truncated: boolean; totalChars: number } {
+  const normalized = (fullOutput || "").replace(/\r\n/g, "\n").trim();
+  const totalChars = normalized.length;
+  const rawFirst =
+    normalized
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) || "(无文本输出)";
+  const firstLine = rawFirst.replace(/^[#>*\-\s]+/, "").slice(0, 220) || rawFirst.slice(0, 220);
+
+  if (totalChars <= maxChars) {
+    return { firstLine, summary: normalized || firstLine, truncated: false, totalChars };
+  }
+  const head = normalized.slice(0, maxChars);
+  const summary =
+    `${head}\n\n[...已截断：完整输出共 ${totalChars} 字符，超出 ${maxChars} 字符上限。` +
+    `请调用 read_dispatch_output(dispatchId="${dispatchId}", offset=${maxChars}, limit=4000) 按需分段读取]`;
+  return { firstLine, summary, truncated: true, totalChars };
+}
+
+/**
+ * Load an image for multimodal LLM inspection.
+ * When > 300 KB, attempts in-memory Pillow resize (long edge <= 1280px, JPEG quality 82)
+ * via the project Python environment, falling back smoothly to the original file if Pillow is unavailable.
+ */
+async function loadImageForModel(
+  absPath: string,
+  projectRoot: string,
+): Promise<{ data: string; mimeType: string; compressed: boolean; origKb: number; outKb: number }> {
+  const stat = fs.statSync(absPath);
+  const origKb = Math.max(1, Math.round(stat.size / 1024));
+  const ext = path.extname(absPath).toLowerCase();
+  const origMime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+
+  if (stat.size > IMAGE_COMPRESS_THRESHOLD_BYTES) {
+    const py = resolveProjectPython(projectRoot);
+    if (py) {
+      const pyScript = [
+        "import sys, io, base64",
+        "from PIL import Image",
+        "im = Image.open(sys.argv[1])",
+        "im = im.convert('RGB')",
+        "im.thumbnail((1280, 1280), Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS)",
+        "buf = io.BytesIO()",
+        "im.save(buf, format='JPEG', quality=82, optimize=True)",
+        "sys.stdout.write(base64.b64encode(buf.getvalue()).decode('ascii'))",
+      ].join("; ");
+      try {
+        const { stdout } = await execFileAsync(py, ["-c", pyScript, absPath], {
+          timeout: 15_000,
+          maxBuffer: 12 * 1024 * 1024,
+          windowsHide: true,
+        });
+        const b64 = stdout.trim();
+        if (b64.length > 64) {
+          const outKb = Math.max(1, Math.round((b64.length * 0.75) / 1024));
+          return { data: b64, mimeType: "image/jpeg", compressed: true, origKb, outKb };
+        }
+      } catch {
+        // Pillow unavailable or failed -> fall back cleanly to raw image
+      }
+    }
+  }
+
+  const rawB64 = fs.readFileSync(absPath).toString("base64");
+  return { data: rawB64, mimeType: origMime, compressed: false, origKb, outKb: origKb };
+}
+
+function extractLastAssistantText(messages: AgentMessage[], fromIndex: number): string {
+  const chunks: string[] = [];
+  for (let i = Math.max(0, fromIndex); i < messages.length; i++) {
+    const msg = messages[i] as any;
+    if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+      const text = msg.content
+        .filter((c: any) => c.type === "text" && typeof c.text === "string")
+        .map((c: any) => c.text)
+        .join("\n")
+        .trim();
+      if (text) chunks.push(text);
+    }
+  }
+  return chunks.join("\n\n").trim();
+}
+
+export class CinemaHarnessRuntime {
+  public projectRoot: string;
+  public bots = new Map<string, BotRuntimeState>();
+  public readonly pipeline: CinemaPipelineRunner;
+  public globalConfig: {
+    high: ProviderConfig;
+    fast: ProviderConfig;
+  };
+  public providerProfiles = new Map<string, ProviderEndpointProfile>();
+  private providerKeys = new Map<string, string>(); // Strictly in-memory ONLY; NEVER persisted
+
+  private packId: string;
+  public activePreset: CrewPresetId;
+  private persistEnabled: boolean;
+  private watchEnabled: boolean;
+  private syncGlobalPrefs: boolean;
+  private savedBotEndpoints = new Map<string, Omit<ProviderConfig, "apiKey">>();
+  private subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+  private store: SqliteHarnessStore | null = null;
+  private watcher: ProjectFileWatcher;
+  private listeners = new Set<SseListener>();
+  private dispatches = new Map<string, DispatchRecord>();
+  private pendingDispatches = new Map<string, Promise<DispatchRunResult>>();
+  private directorDispatchCount = 0;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(projectRoot: string, options: HarnessRuntimeOptions = {}) {
+    this.projectRoot = projectRoot && projectRoot.trim() ? path.resolve(projectRoot) : "";
+    this.packId = options.packId || "blender-pov";
+    this.activePreset = options.preset || "cinema-22";
+    this.persistEnabled = options.persist !== false;
+    this.watchEnabled = options.watchFiles !== false;
+    this.syncGlobalPrefs = options.syncGlobalPrefs === true;
+    this.subBotExecutor = options.subBotExecutor;
+
+    this.globalConfig = {
+      high: {
+        provider: process.env.HC_HIGH_PROVIDER || "stepfun",
+        modelId: process.env.HC_HIGH_MODEL || "step-5",
+        baseUrl: process.env.HC_HIGH_BASE_URL || "https://api.stepfun.com/v1",
+        mode: "builtin",
+      },
+      fast: {
+        provider: process.env.HC_FAST_PROVIDER || "stepfun",
+        modelId: process.env.HC_FAST_MODEL || "step-2-mini",
+        baseUrl: process.env.HC_FAST_BASE_URL || "https://api.stepfun.com/v1",
+        mode: "builtin",
+      },
+    };
+
+    this.seedDefaultProviderProfiles();
+    if (this.syncGlobalPrefs) {
+      this.hydrateFromUserPrefs();
+    }
+
+    this.pipeline = new CinemaPipelineRunner(
+      () => this.projectRoot,
+      (type, data) => this.emit(type, data),
+    );
+
+    this.watcher = new ProjectFileWatcher((reason) => {
+      this.emit("state_dirty", { source: "watcher", reason });
+    });
+
+    this.initRoster();
+    this.attachProjectStoreAndWatcher();
+  }
+
+  private seedDefaultProviderProfiles(): void {
+    const initialIds = ["stepfun", "deepseek", "openai", "anthropic", "google", "ollama"];
+    for (const id of initialIds) {
+      const seed = CURATED_PROVIDER_MAP.get(id);
+      if (!seed) continue;
+      this.providerProfiles.set(id, {
+        id: seed.id,
+        label: seed.label,
+        mode: "builtin",
+        ...(seed.api ? { api: seed.api } : {}),
+        baseUrl: seed.baseUrl,
+        models: [...seed.defaultModels],
+        envVars: [...seed.envVars],
+        defaultModelId: seed.defaultModels[0],
+      });
+    }
+  }
+
+  private hydrateFromUserPrefs(): void {
+    const prefs = readUserPrefs();
+    if (prefs.defaultModelConfig?.high) {
+      this.globalConfig.high = {
+        ...this.globalConfig.high,
+        ...stripApiKey(prefs.defaultModelConfig.high),
+      };
+    }
+    if (prefs.defaultModelConfig?.fast) {
+      this.globalConfig.fast = {
+        ...this.globalConfig.fast,
+        ...stripApiKey(prefs.defaultModelConfig.fast),
+      };
+    }
+    if (Array.isArray(prefs.providerProfiles)) {
+      for (const prof of prefs.providerProfiles) {
+        if (prof?.id) {
+          this.providerProfiles.set(prof.id, {
+            id: String(prof.id),
+            label: String(prof.label || prof.id),
+            mode: prof.mode === "custom" ? "custom" : "builtin",
+            ...(prof.api ? { api: prof.api } : {}),
+            baseUrl: String(prof.baseUrl || getDefaultBaseUrl(prof.id)),
+            models: Array.isArray(prof.models) ? prof.models.map(String).filter(Boolean) : [],
+            envVars: Array.isArray(prof.envVars) ? prof.envVars.map(String) : getProviderEnvVars(prof.id),
+            ...(prof.defaultModelId ? { defaultModelId: String(prof.defaultModelId) } : {}),
+          });
+        }
+      }
+    }
+    if (prefs.botEndpoints && typeof prefs.botEndpoints === "object") {
+      for (const [botId, cfg] of Object.entries(prefs.botEndpoints)) {
+        if (cfg && cfg.provider && cfg.modelId) {
+          this.savedBotEndpoints.set(botId.toUpperCase(), stripApiKey(cfg));
+        }
+      }
+    }
+  }
+
+  private saveGlobalModelPrefs(): void {
+    if (!this.syncGlobalPrefs) return;
+    const botEndpoints: Record<string, Omit<ProviderConfig, "apiKey">> = {};
+    for (const [id, cfg] of this.savedBotEndpoints) {
+      botEndpoints[id] = stripApiKey(cfg);
+    }
+    for (const [id, bot] of this.bots) {
+      botEndpoints[id] = stripApiKey(bot.providerConfig);
+    }
+    try {
+      writeUserPrefs({
+        providerProfiles: Array.from(this.providerProfiles.values()),
+        defaultModelConfig: {
+          high: stripApiKey(this.globalConfig.high),
+          fast: stripApiKey(this.globalConfig.fast),
+        },
+        botEndpoints,
+      });
+    } catch {
+      // non-fatal preference write error
+    }
+  }
+
+  private ensureProviderProfileExists(cfg: ProviderConfig): void {
+    const id = cfg.provider?.trim();
+    if (!id) return;
+    const existing = this.providerProfiles.get(id);
+    if (existing) {
+      if (cfg.modelId && !existing.models.includes(cfg.modelId)) {
+        existing.models = [...existing.models, cfg.modelId];
+      }
+      return;
+    }
+    const seed = CURATED_PROVIDER_MAP.get(id);
+    this.providerProfiles.set(id, {
+      id,
+      label: seed?.label || id,
+      mode: cfg.mode === "custom" ? "custom" : seed || (getProviders() as string[]).includes(id) ? "builtin" : "custom",
+      ...(cfg.api || seed?.api ? { api: cfg.api || seed?.api } : {}),
+      baseUrl: cfg.baseUrl?.trim() || getDefaultBaseUrl(id),
+      models: cfg.modelId ? [cfg.modelId] : seed?.defaultModels ? [...seed.defaultModels] : [],
+      envVars: getProviderEnvVars(id),
+      ...(cfg.modelId ? { defaultModelId: cfg.modelId } : {}),
+    });
+  }
+
+  public resolveProviderKeyInfo(provider: string): {
+    apiKey: string | undefined;
+    source: Exclude<KeySource, "bot_dedicated">;
+    envDetected: boolean;
+    envVars: string[];
+  } {
+    const p = provider.trim();
+    const envVars = getProviderEnvVars(p);
+    if (p === "ollama") {
+      return { apiKey: "ollama", source: "none_required", envDetected: false, envVars: [] };
+    }
+    const envKey = resolveEnvKey(p);
+    const poolKey = this.providerKeys.get(p)?.trim();
+    if (poolKey) {
+      return { apiKey: poolKey, source: "provider_pool", envDetected: Boolean(envKey), envVars };
+    }
+    // Backwards compatibility with legacy globalConfig tier keys
+    if (this.globalConfig.high.provider === p && this.globalConfig.high.apiKey?.trim()) {
+      return {
+        apiKey: this.globalConfig.high.apiKey.trim(),
+        source: "provider_pool",
+        envDetected: Boolean(envKey),
+        envVars,
+      };
+    }
+    if (this.globalConfig.fast.provider === p && this.globalConfig.fast.apiKey?.trim()) {
+      return {
+        apiKey: this.globalConfig.fast.apiKey.trim(),
+        source: "provider_pool",
+        envDetected: Boolean(envKey),
+        envVars,
+      };
+    }
+    if (envKey) {
+      return { apiKey: envKey, source: "env", envDetected: true, envVars };
+    }
+    return { apiKey: undefined, source: "missing", envDetected: false, envVars };
+  }
+
+  public resolveBotKeyInfo(
+    bot: BotRuntimeState,
+    providerOverride?: string,
+  ): {
+    apiKey: string | undefined;
+    source: KeySource;
+    envDetected: boolean;
+    envVars: string[];
+  } {
+    const provider = (providerOverride || bot.providerConfig.provider || "").trim();
+    const dedicated = bot.providerConfig.apiKey?.trim();
+    const provInfo = this.resolveProviderKeyInfo(provider);
+    if (dedicated) {
+      return {
+        apiKey: dedicated,
+        source: "bot_dedicated",
+        envDetected: provInfo.envDetected,
+        envVars: provInfo.envVars,
+      };
+    }
+    return provInfo;
+  }
+
+  private refreshBotsForProvider(providerId: string): void {
+    const target = providerId.trim();
+    for (const bot of this.bots.values()) {
+      if (bot.providerConfig.provider === target) {
+        bot.agent = null;
+        if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
+          bot.status = "idle";
+          bot.lastError = null;
+        }
+      }
+    }
+  }
+
+  private createBotState(role: BotRole): BotRuntimeState {
+    const mainBranch: BotBranch = {
+      id: "main",
+      label: "main",
+      parentBranchId: null,
+      createdAt: Date.now(),
+      messages: [],
+      events: [
+        {
+          id: uid("evt"),
+          ts: Date.now(),
+          botId: role.id,
+          branchId: "main",
+          kind: "system",
+          title: `Pi 内核就绪 · 已挂载角色约束 [${role.skillName}]`,
+          body: `写路径白名单：${role.allowedWritePrefixes.join("、")}\n强制门禁：${role.requiredGate} ｜ 角色预算上限：$${role.budgetUsd.toFixed(2)}`,
+        },
+      ],
+    };
+    const savedEndpoint = this.savedBotEndpoints.get(role.id.toUpperCase());
+    const initialDefault = role.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
+    const providerConfig: ProviderConfig = savedEndpoint
+      ? { ...stripApiKey(savedEndpoint) }
+      : { ...stripApiKey(initialDefault) };
+    return {
+      role: structuredClone(role),
+      status: "idle",
+      activeBranchId: "main",
+      branches: new Map([["main", mainBranch]]),
+      agent: null,
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      guardrailBlocks: 0,
+      lastError: null,
+      hasCustomModel: Boolean(savedEndpoint),
+      providerConfig,
+      thinkingLevel: role.modelTier === "high" ? "medium" : "low",
+      extraSystemPrompt: "",
+    };
+  }
+
+  private initRoster(): void {
+    this.bots.clear();
+    const roster = loadPackRoster(this.packId, this.activePreset);
+    for (const role of roster) {
+      this.bots.set(role.id, this.createBotState(role));
+    }
+  }
+
+  /**
+   * Switch active crew preset (`cinema-22` full film department crew vs `compact-7` lean crew)
+   * while preserving overlapping agents' histories/costs/endpoints and all custom builder bots.
+   */
+  public switchPreset(nextPreset: CrewPresetId): { ok: boolean; preset: CrewPresetId; count: number } {
+    const clean: CrewPresetId = nextPreset === "compact-7" ? "compact-7" : "cinema-22";
+    const prevBots = new Map(this.bots);
+    this.activePreset = clean;
+    this.bots.clear();
+
+    const presetRoles = loadPackRoster(this.packId, clean);
+    for (const def of presetRoles) {
+      const existing = prevBots.get(def.id);
+      if (existing) {
+        existing.role = {
+          ...existing.role,
+          department: def.department,
+          wave: def.wave,
+          upstreamIds: def.upstreamIds,
+          outputArtifacts: def.outputArtifacts,
+          isAdversarialSubAgent: def.isAdversarialSubAgent,
+          title: def.title,
+        };
+        this.bots.set(def.id, existing);
+      } else {
+        this.bots.set(def.id, this.createBotState(def));
+      }
+    }
+
+    for (const [id, b] of prevBots) {
+      if (b.role.isCustom && !this.bots.has(id)) {
+        this.bots.set(id, b);
+      }
+    }
+
+    this.persistNow();
+    this.emit("roster_updated", this.getRosterSummary());
+    this.emit("state_dirty", { source: "preset", preset: clean });
+    return { ok: true, preset: clean, count: this.bots.size };
+  }
+
+  private attachProjectStoreAndWatcher(): void {
+    this.store?.close();
+    this.store = null;
+    this.watcher.close();
+    this.dispatches.clear();
+    this.pendingDispatches.clear();
+
+    if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+
+    this.store = new SqliteHarnessStore(this.projectRoot);
+    const persisted = this.store.loadState(this.persistEnabled);
+    if (persisted) {
+      this.hydratePersistedState(persisted);
+    }
+
+    for (const rec of this.store.listDispatches(50)) {
+      this.dispatches.set(rec.dispatchId, rec);
+    }
+
+    if (this.watchEnabled) {
+      this.watcher.watch(this.projectRoot);
+    }
+  }
+
+  private hydratePersistedState(state: PersistedHarnessState): void {
+    // Preserve any in-memory API keys while restoring model routing metadata
+    this.globalConfig = {
+      high: { ...state.globalConfig.high, ...(this.globalConfig.high.apiKey ? { apiKey: this.globalConfig.high.apiKey } : {}) },
+      fast: { ...state.globalConfig.fast, ...(this.globalConfig.fast.apiKey ? { apiKey: this.globalConfig.fast.apiKey } : {}) },
+    };
+
+    if (Array.isArray(state.providerProfiles)) {
+      for (const prof of state.providerProfiles) {
+        if (prof?.id) {
+          this.providerProfiles.set(prof.id, {
+            id: String(prof.id),
+            label: String(prof.label || prof.id),
+            mode: prof.mode === "custom" ? "custom" : "builtin",
+            ...(prof.api ? { api: prof.api } : {}),
+            baseUrl: String(prof.baseUrl || getDefaultBaseUrl(prof.id)),
+            models: Array.isArray(prof.models) ? prof.models.map(String).filter(Boolean) : [],
+            envVars: Array.isArray(prof.envVars) ? prof.envVars.map(String) : getProviderEnvVars(prof.id),
+            ...(prof.defaultModelId ? { defaultModelId: String(prof.defaultModelId) } : {}),
+          });
+        }
+      }
+    }
+
+    const prevKeys = new Map<string, string | undefined>();
+    for (const [id, b] of this.bots) {
+      if (b.providerConfig.apiKey) prevKeys.set(id, b.providerConfig.apiKey);
+    }
+
+    const persistedIds = new Set(state.bots.map((b) => b.role.id.toUpperCase()));
+    if (state.activePreset === "compact-7" || state.activePreset === "cinema-22") {
+      this.activePreset = state.activePreset;
+    } else if (persistedIds.has("BUILDER-A") && !persistedIds.has("WRITER") && !persistedIds.has("SHELL")) {
+      this.activePreset = "compact-7";
+    } else {
+      this.activePreset = "cinema-22";
+    }
+
+    const builtinLookup = new Map(
+      getAllBuiltinRoles(this.packId).map((r) => [r.id.toUpperCase(), r]),
+    );
+
+    this.bots.clear();
+    for (const snap of state.bots) {
+      const branches = new Map<string, BotBranch>();
+      for (const br of snap.branches) {
+        branches.set(br.id, {
+          ...br,
+          messages: br.messages || [],
+          events: br.events || [],
+        });
+      }
+      if (branches.size === 0) {
+        branches.set("main", {
+          id: "main",
+          label: "main",
+          parentBranchId: null,
+          createdAt: Date.now(),
+          messages: [],
+          events: [],
+        });
+      }
+      const activeBranchId = branches.has(snap.activeBranchId)
+        ? snap.activeBranchId
+        : Array.from(branches.keys())[0];
+      const baseTierCfg = snap.role.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
+      const dedicatedKey = prevKeys.get(snap.role.id);
+      const effectiveCfg = snap.providerConfig?.provider && snap.providerConfig?.modelId
+        ? stripApiKey(snap.providerConfig)
+        : stripApiKey(baseTierCfg);
+      this.ensureProviderProfileExists(effectiveCfg);
+      const defMeta = builtinLookup.get(snap.role.id.toUpperCase());
+      const mergedRole: BotRole = {
+        ...structuredClone(snap.role),
+        ...(snap.role.department ? {} : defMeta?.department ? { department: defMeta.department } : {}),
+        ...(typeof snap.role.wave === "number" ? {} : typeof defMeta?.wave === "number" ? { wave: defMeta.wave } : {}),
+        ...(snap.role.upstreamIds ? {} : defMeta?.upstreamIds ? { upstreamIds: defMeta.upstreamIds } : {}),
+        ...(snap.role.outputArtifacts ? {} : defMeta?.outputArtifacts ? { outputArtifacts: defMeta.outputArtifacts } : {}),
+        ...(typeof snap.role.isAdversarialSubAgent === "boolean"
+          ? {}
+          : typeof defMeta?.isAdversarialSubAgent === "boolean"
+            ? { isAdversarialSubAgent: defMeta.isAdversarialSubAgent }
+            : {}),
+      };
+      this.bots.set(snap.role.id, {
+        role: mergedRole,
+        status: "idle",
+        activeBranchId,
+        branches,
+        agent: null,
+        costUsd: snap.costUsd || 0,
+        inputTokens: snap.inputTokens || 0,
+        outputTokens: snap.outputTokens || 0,
+        guardrailBlocks: snap.guardrailBlocks || 0,
+        lastError: null,
+        hasCustomModel: Boolean(snap.hasCustomModel),
+        providerConfig: {
+          ...effectiveCfg,
+          ...(dedicatedKey ? { apiKey: dedicatedKey } : {}),
+        },
+        thinkingLevel: snap.thinkingLevel || (snap.role.modelTier === "high" ? "medium" : "low"),
+        extraSystemPrompt: snap.extraSystemPrompt || "",
+      });
+    }
+
+    for (const def of loadPackRoster(this.packId, this.activePreset)) {
+      if (!this.bots.has(def.id)) {
+        this.bots.set(def.id, this.createBotState(def));
+      }
+    }
+  }
+
+  public buildPersistedState(): PersistedHarnessState {
+    return {
+      schemaVersion: 1,
+      savedAt: Date.now(),
+      activePreset: this.activePreset,
+      globalConfig: {
+        high: stripApiKey(this.globalConfig.high),
+        fast: stripApiKey(this.globalConfig.fast),
+      },
+      providerProfiles: Array.from(this.providerProfiles.values()),
+      bots: Array.from(this.bots.values()).map((b) => ({
+        role: structuredClone(b.role),
+        activeBranchId: b.activeBranchId,
+        branches: Array.from(b.branches.values()).map((br) => ({
+          id: br.id,
+          label: br.label,
+          parentBranchId: br.parentBranchId,
+          createdAt: br.createdAt,
+          messages: stripImagePayloads(br.messages),
+          events: br.events.slice(-300),
+        })),
+        costUsd: b.costUsd,
+        inputTokens: b.inputTokens,
+        outputTokens: b.outputTokens,
+        guardrailBlocks: b.guardrailBlocks,
+        hasCustomModel: b.hasCustomModel,
+        providerConfig: stripApiKey(b.providerConfig),
+        thinkingLevel: b.thinkingLevel,
+        extraSystemPrompt: b.extraSystemPrompt,
+      })),
+    };
+  }
+
+  public persistNow(): void {
+    if (!this.persistEnabled || !this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+    if (!this.store) this.store = new SqliteHarnessStore(this.projectRoot);
+    try {
+      this.store.saveState(this.buildPersistedState());
+    } catch {
+      // avoid crashing runtime on transient disk lock
+    }
+  }
+
+  private schedulePersist(): void {
+    if (!this.persistEnabled || !this.projectRoot) return;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.persistNow();
+    }, 150);
+  }
+
+  public setProjectRoot(newRoot: string): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      this.persistNow();
+    }
+    this.projectRoot = newRoot && newRoot.trim() ? path.resolve(newRoot) : "";
+    this.initRoster();
+    this.attachProjectStoreAndWatcher();
+
+    for (const bot of this.bots.values()) {
+      bot.agent = null;
+      this.pushEvent(bot, {
+        kind: "system",
+        title: "已切换项目工作区",
+        body: `当前 PROJECT_ROOT 已切换至：${this.projectRoot || "(未选择)"}`,
+      });
+    }
+    this.emit("project_changed", { projectRoot: this.projectRoot });
+    this.emit("roster_updated", this.getRosterSummary());
+  }
+
+  public addBuilderBot(input: AddBuilderBotInput): { ok: boolean; role?: BotRole; error?: string } {
+    const cleanId = String(input.id || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+    if (!cleanId) return { ok: false, error: "Bot ID 不能为空（仅支持字母、数字、下划线、短横线）" };
+    if (this.bots.has(cleanId)) return { ok: false, error: `Bot ID 已存在：${cleanId}` };
+    const cleanAreas = (input.areas || [])
+      .map((a) => a.trim().toUpperCase().replace(/[^A-Z0-9_]/g, ""))
+      .filter(Boolean);
+    if (cleanAreas.length === 0) {
+      return { ok: false, error: "请至少指定 1 个负责的场景区域（例如 STAIRWELL）" };
+    }
+
+    const role = createCustomBuilderRole({ ...input, id: cleanId, areas: cleanAreas });
+    this.bots.set(role.id, this.createBotState(role));
+    this.persistNow();
+    this.emit("roster_updated", this.getRosterSummary());
+    return { ok: true, role };
+  }
+
+  public removeBot(botId: string): { ok: boolean; error?: string } {
+    const id = botId.trim().toUpperCase();
+    const bot = this.bots.get(id);
+    if (!bot) return { ok: false, error: `未找到角色：${botId}` };
+    if (!bot.role.isCustom) {
+      return { ok: false, error: `内置核心剧组角色「${bot.role.name}」不允许删除，仅自定义建景 Bot 可删除。` };
+    }
+    if (bot.agent) {
+      try {
+        bot.agent.abort();
+      } catch {
+        // ignore
+      }
+    }
+    this.bots.delete(id);
+    this.persistNow();
+    this.emit("roster_updated", this.getRosterSummary());
+    return { ok: true };
+  }
+
+  public updateModelConfig(
+    tier: "high" | "fast",
+    patch: Partial<ProviderConfig>,
+    options?: { applyToBots?: boolean },
+  ): void {
+    const nextCfg: ProviderConfig = {
+      ...this.globalConfig[tier],
+      ...patch,
+    };
+    if (patch.apiKey !== undefined && patch.apiKey.trim()) {
+      const cleanKey = patch.apiKey.trim();
+      nextCfg.apiKey = cleanKey;
+      if (nextCfg.provider?.trim()) {
+        this.providerKeys.set(nextCfg.provider.trim(), cleanKey);
+      }
+    }
+    this.globalConfig[tier] = nextCfg;
+    this.ensureProviderProfileExists(nextCfg);
+
+    // Initial defaults only overwrite existing subagent endpoints if explicitly requested;
+    // however, any newly saved API key is immediately shared via providerKeys to ALL bots on that provider!
+    if (options?.applyToBots) {
+      for (const bot of this.bots.values()) {
+        if (bot.role.modelTier === tier) {
+          const prevDedicated = bot.providerConfig.apiKey;
+          bot.providerConfig = {
+            ...stripApiKey(nextCfg),
+            ...(prevDedicated ? { apiKey: prevDedicated } : {}),
+          };
+          bot.hasCustomModel = false;
+          bot.agent = null;
+          this.savedBotEndpoints.set(bot.role.id.toUpperCase(), stripApiKey(bot.providerConfig));
+        }
+      }
+    }
+    if (nextCfg.provider?.trim()) {
+      this.refreshBotsForProvider(nextCfg.provider.trim());
+    }
+
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+  }
+
+  public applyDefaultsToAllBots(tier?: "high" | "fast"): void {
+    for (const bot of this.bots.values()) {
+      if (tier && bot.role.modelTier !== tier) continue;
+      const def = bot.role.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
+      bot.providerConfig = { ...stripApiKey(def) };
+      bot.hasCustomModel = false;
+      bot.agent = null;
+      if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
+        bot.status = "idle";
+        bot.lastError = null;
+      }
+      this.savedBotEndpoints.set(bot.role.id.toUpperCase(), stripApiKey(bot.providerConfig));
+    }
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+  }
+
+  public upsertProviderProfile(input: {
+    id: string;
+    label?: string;
+    mode?: ModelEndpointMode;
+    api?: CustomApiProtocol;
+    baseUrl?: string;
+    models?: string[];
+    defaultModelId?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+  }): { ok: boolean; profile?: SafeProviderProfile; error?: string } {
+    const id = String(input.id || "").trim();
+    if (!id) return { ok: false, error: "提供商 ID 不能为空" };
+    const existing = this.providerProfiles.get(id);
+    const seed = CURATED_PROVIDER_MAP.get(id);
+    const mode: ModelEndpointMode =
+      input.mode === "custom" ? "custom" : input.mode === "builtin" ? "builtin" : existing?.mode || (seed ? "builtin" : "custom");
+    const baseUrl =
+      input.baseUrl !== undefined
+        ? input.baseUrl.trim()
+        : existing?.baseUrl || getDefaultBaseUrl(id);
+    const models = Array.isArray(input.models)
+      ? Array.from(new Set(input.models.map((m) => String(m).trim()).filter(Boolean)))
+      : existing?.models || (seed ? [...seed.defaultModels] : []);
+
+    const profile: ProviderEndpointProfile = {
+      id,
+      label: String(input.label || existing?.label || seed?.label || id).trim(),
+      mode,
+      ...(input.api || existing?.api || seed?.api ? { api: input.api || existing?.api || seed?.api } : {}),
+      baseUrl,
+      models,
+      envVars: existing?.envVars || getProviderEnvVars(id),
+      ...(input.defaultModelId || models[0] ? { defaultModelId: input.defaultModelId || models[0] } : {}),
+    };
+    this.providerProfiles.set(id, profile);
+
+    if (input.clearApiKey) {
+      this.providerKeys.delete(id);
+      if (this.globalConfig.high.provider === id) delete this.globalConfig.high.apiKey;
+      if (this.globalConfig.fast.provider === id) delete this.globalConfig.fast.apiKey;
+    } else if (input.apiKey !== undefined && input.apiKey.trim()) {
+      this.providerKeys.set(id, input.apiKey.trim());
+    }
+
+    this.refreshBotsForProvider(id);
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+
+    return { ok: true, profile: this.formatSafeProviderProfile(profile) };
+  }
+
+  public deleteProviderProfile(id: string): { ok: boolean; error?: string } {
+    const cleanId = id.trim();
+    if (!cleanId) return { ok: false, error: "无效的提供商 ID" };
+    const existing = this.providerProfiles.get(cleanId);
+    if (!existing) return { ok: false, error: `未找到提供商：${cleanId}` };
+    this.providerKeys.delete(cleanId);
+    if (existing.mode === "custom") {
+      this.providerProfiles.delete(cleanId);
+    }
+    this.refreshBotsForProvider(cleanId);
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+    return { ok: true };
+  }
+
+  public hydrateMemoryKeys(payload: {
+    providers?: Record<string, string>;
+    bots?: Record<string, string>;
+  }): { hydratedProviders: number; hydratedBots: number } {
+    let hydratedProviders = 0;
+    let hydratedBots = 0;
+    if (payload.providers && typeof payload.providers === "object") {
+      for (const [providerId, key] of Object.entries(payload.providers)) {
+        const cleanKey = String(key || "").trim();
+        const cleanId = providerId.trim();
+        if (!cleanId || !cleanKey) continue;
+        if (!this.providerKeys.get(cleanId)) {
+          this.providerKeys.set(cleanId, cleanKey);
+          this.refreshBotsForProvider(cleanId);
+          hydratedProviders += 1;
+        }
+      }
+    }
+    if (payload.bots && typeof payload.bots === "object") {
+      for (const [botId, key] of Object.entries(payload.bots)) {
+        const cleanKey = String(key || "").trim();
+        const bot = this.bots.get(botId.trim().toUpperCase());
+        if (!bot || !cleanKey) continue;
+        if (!bot.providerConfig.apiKey) {
+          bot.providerConfig.apiKey = cleanKey;
+          bot.agent = null;
+          if (bot.status === "needs_input") {
+            bot.status = "idle";
+            bot.lastError = null;
+          }
+          hydratedBots += 1;
+        }
+      }
+    }
+    if (hydratedProviders > 0 || hydratedBots > 0) {
+      this.emit("config_updated", this.getSafeConfig());
+      this.emit("roster_updated", this.getRosterSummary());
+    }
+    return { hydratedProviders, hydratedBots };
+  }
+
+  private formatSafeProviderProfile(prof: ProviderEndpointProfile): SafeProviderProfile {
+    const keyInfo = this.resolveProviderKeyInfo(prof.id);
+    return {
+      ...prof,
+      hasKey: Boolean(keyInfo.apiKey),
+      keySource: keyInfo.source,
+      envDetected: keyInfo.envDetected,
+      envVars: keyInfo.envVars,
+      builtinModels: prof.mode === "builtin" ? getBuiltinModelIds(prof.id) : [],
+    };
+  }
+
+  public getModelCatalog() {
+    const builtinIds = new Set<string>(CURATED_BUILTIN_PROVIDERS.map((p) => p.id));
+    for (const p of getProviders() as string[]) {
+      builtinIds.add(p);
+    }
+    const builtinProviders = Array.from(builtinIds).map((id) => {
+      const seed = CURATED_PROVIDER_MAP.get(id);
+      const keyInfo = this.resolveProviderKeyInfo(id);
+      return {
+        id,
+        label: seed?.label || id,
+        baseUrl: getDefaultBaseUrl(id),
+        api: seed?.api,
+        envVars: keyInfo.envVars,
+        envDetected: keyInfo.envDetected,
+        hasKey: Boolean(keyInfo.apiKey),
+        keySource: keyInfo.source,
+        models: getBuiltinModelIds(id),
+      };
+    });
+
+    const profiles = Array.from(this.providerProfiles.values()).map((p) =>
+      this.formatSafeProviderProfile(p),
+    );
+    return { builtinProviders, profiles };
+  }
+
+  public async discoverModels(input: {
+    provider: string;
+    baseUrl?: string;
+    api?: CustomApiProtocol;
+    apiKey?: string;
+  }): Promise<{ ok: boolean; models: string[]; source: "live" | "builtin"; warning?: string; error?: string }> {
+    const provider = String(input.provider || "").trim();
+    const builtinModels = getBuiltinModelIds(provider);
+    const keyInfo = this.resolveProviderKeyInfo(provider);
+    const effectiveKey = input.apiKey?.trim() || keyInfo.apiKey;
+    const baseUrl = (input.baseUrl?.trim() || getDefaultBaseUrl(provider)).replace(/\/+$/, "");
+
+    if (!baseUrl) {
+      if (builtinModels.length > 0) {
+        return { ok: true, models: builtinModels, source: "builtin", warning: "未填写接口地址，已返回内置模型目录" };
+      }
+      return { ok: false, models: [], source: "builtin", error: "请先填写接口地址（Base URL）" };
+    }
+
+    const isAnthropic = input.api === "anthropic-messages" || provider === "anthropic";
+    const isGoogle = provider === "google" && baseUrl.includes("generativelanguage.googleapis.com");
+    const targetUrl = isGoogle
+      ? `${baseUrl}/models${effectiveKey ? `?key=${encodeURIComponent(effectiveKey)}` : ""}`
+      : isAnthropic && !baseUrl.endsWith("/v1")
+        ? `${baseUrl}/v1/models`
+        : `${baseUrl}/models`;
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (effectiveKey && effectiveKey !== "ollama" && !isGoogle) {
+      if (isAnthropic) {
+        headers["x-api-key"] = effectiveKey;
+        headers["anthropic-version"] = "2023-06-01";
+      } else {
+        headers["Authorization"] = `Bearer ${effectiveKey}`;
+      }
+    }
+
+    try {
+      const res = await fetch(targetUrl, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        const errText = (await res.text().catch(() => "")).slice(0, 240);
+        if (builtinModels.length > 0) {
+          return {
+            ok: true,
+            models: builtinModels,
+            source: "builtin",
+            warning: `远端 /models 返回 HTTP ${res.status}，已回退到内置目录（${errText || res.statusText}）`,
+          };
+        }
+        return {
+          ok: false,
+          models: [],
+          source: "builtin",
+          error: `拉取模型列表失败（HTTP ${res.status}）：${errText || res.statusText}`,
+        };
+      }
+      const json = (await res.json()) as any;
+      const rawList: any[] = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.models)
+          ? json.models
+          : Array.isArray(json)
+            ? json
+            : [];
+      const liveIds = rawList
+        .map((item) => {
+          if (typeof item === "string") return item.trim();
+          const rawId = String(item?.id || item?.name || "").trim();
+          return rawId.startsWith("models/") ? rawId.slice(7) : rawId;
+        })
+        .filter(Boolean);
+      const merged = Array.from(new Set([...liveIds, ...builtinModels]));
+      return { ok: true, models: merged, source: liveIds.length > 0 ? "live" : "builtin" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (builtinModels.length > 0) {
+        return {
+          ok: true,
+          models: builtinModels,
+          source: "builtin",
+          warning: `无法连接远端 /models（${msg}），已返回内置模型目录`,
+        };
+      }
+      return { ok: false, models: [], source: "builtin", error: `连接远端 /models 失败：${msg}` };
+    }
+  }
+
+  public async testModelConnection(input: {
+    botId?: string;
+    provider: string;
+    modelId: string;
+    baseUrl?: string;
+    mode?: ModelEndpointMode;
+    api?: CustomApiProtocol;
+    apiKey?: string;
+  }): Promise<{ ok: boolean; latencyMs: number; replyPreview?: string; error?: string; baseUrl?: string }> {
+    const start = Date.now();
+    const provider = String(input.provider || "").trim();
+    const modelId = String(input.modelId || "").trim();
+    if (!provider || !modelId) {
+      return { ok: false, latencyMs: 0, error: "请先填写提供商与模型 ID" };
+    }
+
+    const bot = input.botId ? this.bots.get(input.botId.toUpperCase()) : undefined;
+    const keyInfo = bot
+      ? this.resolveBotKeyInfo(bot, provider)
+      : this.resolveProviderKeyInfo(provider);
+    const effectiveKey = input.apiKey?.trim() || keyInfo.apiKey;
+    if (!effectiveKey) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        error: `未检测到「${provider}」的 API 密钥（也未检测到环境变量 ${keyInfo.envVars.join(" / ") || "API_KEY"}）`,
+      };
+    }
+
+    const model = buildPiModel({
+      provider,
+      modelId,
+      baseUrl: input.baseUrl?.trim(),
+      mode: input.mode,
+      api: input.api,
+    });
+
+    try {
+      const resp = await completeSimple(
+        model,
+        {
+          messages: [{ role: "user", content: "Reply with OK.", timestamp: Date.now() }],
+        },
+        {
+          apiKey: effectiveKey,
+          maxTokens: 16,
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      const preview = Array.isArray(resp?.content)
+        ? resp.content
+            .filter((c: any) => c?.type === "text" && typeof c.text === "string")
+            .map((c: any) => c.text)
+            .join(" ")
+            .trim()
+            .slice(0, 120)
+        : "OK";
+      if ((resp as any)?.stopReason === "error" || (resp as any)?.errorMessage) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          baseUrl: model.baseUrl,
+          error: String((resp as any).errorMessage || "模型返回错误状态"),
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        replyPreview: preview || "OK",
+        baseUrl: model.baseUrl,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        baseUrl: model.baseUrl,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public updateBotConfig(botId: string, patch: BotConfigPatch): { ok: boolean; error?: string } {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) return { ok: false, error: `未找到角色：${botId}` };
+
+    const explicitResetToDefault = patch.hasCustomModel === false && !patch.provider && !patch.modelId;
+    if (explicitResetToDefault) {
+      bot.hasCustomModel = false;
+      const def = bot.role.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
+      bot.providerConfig = { ...stripApiKey(def) };
+    } else {
+      const hasModelPatch =
+        patch.provider !== undefined ||
+        patch.modelId !== undefined ||
+        patch.baseUrl !== undefined ||
+        patch.mode !== undefined ||
+        patch.api !== undefined ||
+        patch.apiKey !== undefined ||
+        patch.clearApiKey === true;
+
+      if (hasModelPatch) {
+        bot.hasCustomModel = true;
+      }
+      if (patch.mode === "builtin" || patch.mode === "custom") {
+        bot.providerConfig.mode = patch.mode;
+      }
+      if (patch.api === "openai-completions" || patch.api === "anthropic-messages") {
+        bot.providerConfig.api = patch.api;
+      } else if (patch.mode === "builtin" && patch.api === undefined) {
+        delete bot.providerConfig.api;
+      }
+      if (patch.provider !== undefined && patch.provider.trim()) {
+        bot.providerConfig.provider = patch.provider.trim();
+      }
+      if (patch.modelId !== undefined && patch.modelId.trim()) {
+        bot.providerConfig.modelId = patch.modelId.trim();
+      }
+      if (patch.baseUrl !== undefined) {
+        bot.providerConfig.baseUrl = patch.baseUrl.trim();
+      }
+      if (patch.clearApiKey) {
+        delete bot.providerConfig.apiKey;
+      } else if (patch.apiKey !== undefined && patch.apiKey.trim()) {
+        const cleanKey = patch.apiKey.trim();
+        if (patch.syncProviderKey) {
+          this.providerKeys.set(bot.providerConfig.provider, cleanKey);
+          this.refreshBotsForProvider(bot.providerConfig.provider);
+        } else {
+          bot.providerConfig.apiKey = cleanKey;
+        }
+      }
+    }
+
+    this.ensureProviderProfileExists(bot.providerConfig);
+    this.savedBotEndpoints.set(bot.role.id.toUpperCase(), stripApiKey(bot.providerConfig));
+
+    if (patch.thinkingLevel) {
+      bot.thinkingLevel = patch.thinkingLevel;
+    }
+    if (typeof patch.budgetUsd === "number" && Number.isFinite(patch.budgetUsd) && patch.budgetUsd >= 0.05) {
+      bot.role.budgetUsd = Number(patch.budgetUsd.toFixed(2));
+      if (bot.status === "blocked" && bot.costUsd <= bot.role.budgetUsd) {
+        bot.status = "idle";
+        bot.lastError = null;
+      }
+    }
+    if (Array.isArray(patch.areas)) {
+      bot.role.areas = patch.areas.map((a) => a.trim().toUpperCase()).filter(Boolean);
+    }
+    if (Array.isArray(patch.allowedWritePrefixes)) {
+      const cleaned = patch.allowedWritePrefixes
+        .map((p) => p.trim().replace(/\\/g, "/"))
+        .filter(Boolean);
+      if (cleaned.length > 0) {
+        bot.role.allowedWritePrefixes = cleaned;
+      }
+    }
+    if (patch.requiredGate) {
+      bot.role.requiredGate = patch.requiredGate;
+    }
+    if (typeof patch.extraSystemPrompt === "string") {
+      bot.extraSystemPrompt = patch.extraSystemPrompt;
+    }
+
+    bot.agent = null;
+    const keyInfo = this.resolveBotKeyInfo(bot);
+    if (bot.status === "needs_input" && keyInfo.apiKey) {
+      bot.status = "idle";
+      bot.lastError = null;
+    }
+
+    this.pushEvent(bot, {
+      kind: "system",
+      title: `已保存「${bot.role.name}」独立模型接入与配置`,
+      body:
+        `模型：${bot.providerConfig.provider}/${bot.providerConfig.modelId}（${bot.providerConfig.baseUrl || "内置默认地址"}）｜密钥：${keyInfo.apiKey ? "就绪" : "未配置"}｜思考深度：${bot.thinkingLevel}\n` +
+        `预算上限：$${bot.role.budgetUsd.toFixed(2)} ｜ 门禁：${bot.role.requiredGate} ｜ 负责区域：${bot.role.areas.length ? bot.role.areas.join("、") : "无"}\n` +
+        `写路径白名单（${bot.role.allowedWritePrefixes.length} 项）：${bot.role.allowedWritePrefixes.join("、")}` +
+        (bot.extraSystemPrompt.trim() ? `\n附加约束提示词：已启用（${bot.extraSystemPrompt.trim().length} 字）` : ""),
+    });
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+    return { ok: true };
+  }
+
+  public resetBotConfig(botId: string): { ok: boolean; error?: string } {
+    const bot = this.bots.get(botId.toUpperCase());
+    const def = getAllBuiltinRoles(this.packId).find((r) => r.id.toUpperCase() === botId.toUpperCase());
+    if (!bot || !def) return { ok: false, error: `未找到内置角色：${botId}` };
+
+    bot.role = structuredClone(def);
+    bot.hasCustomModel = false;
+    const tierDefault = def.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
+    bot.providerConfig = { ...stripApiKey(tierDefault) };
+    bot.thinkingLevel = def.modelTier === "high" ? "medium" : "low";
+    bot.extraSystemPrompt = "";
+    bot.agent = null;
+    this.savedBotEndpoints.delete(bot.role.id.toUpperCase());
+    if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
+      bot.status = "idle";
+      bot.lastError = null;
+    }
+
+    this.pushEvent(bot, {
+      kind: "system",
+      title: `已恢复「${bot.role.name}」初始默认配置`,
+      body: `已重置为初始默认档位模型（${bot.providerConfig.provider}/${bot.providerConfig.modelId}）、默认写路径白名单与预算上限（$${bot.role.budgetUsd.toFixed(2)}）。`,
+    });
+    this.persistNow();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+    this.emit("roster_updated", this.getRosterSummary());
+    return { ok: true };
+  }
+
+  public getSafeConfig() {
+    const mask = (c: ProviderConfig) => {
+      const keyInfo = this.resolveProviderKeyInfo(c.provider);
+      return {
+        provider: c.provider,
+        modelId: c.modelId,
+        baseUrl: c.baseUrl || "",
+        mode: c.mode || "builtin",
+        ...(c.api ? { api: c.api } : {}),
+        hasKey: Boolean(keyInfo.apiKey),
+        keySource: keyInfo.source,
+        envVars: keyInfo.envVars,
+        envDetected: keyInfo.envDetected,
+      };
+    };
+    return {
+      high: mask(this.globalConfig.high),
+      fast: mask(this.globalConfig.fast),
+      providers: Array.from(this.providerProfiles.values()).map((p) =>
+        this.formatSafeProviderProfile(p),
+      ),
+    };
+  }
+
+  public subscribe(fn: SseListener): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  public emit(type: string, data: unknown): void {
+    for (const fn of this.listeners) {
+      try {
+        fn({ type, data });
+      } catch {
+        // ignore dropped SSE client
+      }
+    }
+  }
+
+  private pushEvent(
+    bot: BotRuntimeState,
+    partial: Omit<ConsoleEvent, "id" | "ts" | "botId" | "branchId">,
+  ): ConsoleEvent {
+    const branch = bot.branches.get(bot.activeBranchId)!;
+    const ev: ConsoleEvent = {
+      id: uid("evt"),
+      ts: Date.now(),
+      botId: bot.role.id,
+      branchId: bot.activeBranchId,
+      ...partial,
+    };
+    branch.events.push(ev);
+    if (branch.events.length > 300) branch.events.shift();
+    this.emit("console_event", ev);
+    this.schedulePersist();
+    return ev;
+  }
+
+  private buildWorkflowSources(): BotWorkflowSource[] {
+    return Array.from(this.bots.values()).map((b) => {
+      const br = b.branches.get(b.activeBranchId);
+      const lastEv = br && br.events.length > 0 ? br.events[br.events.length - 1] : undefined;
+      return {
+        role: b.role,
+        status: b.status,
+        costUsd: Number(b.costUsd.toFixed(4)),
+        guardrailBlocks: b.guardrailBlocks,
+        modelLabel: `${b.providerConfig.provider}/${b.providerConfig.modelId}`,
+        lastError: b.lastError,
+        latestEventTitle: lastEv?.title,
+        latestEventTs: lastEv?.ts,
+      };
+    });
+  }
+
+  public getA2AAgentCards(baseUrl: string): A2AAgentCard[] {
+    return buildA2AAgentCards(this.buildWorkflowSources(), baseUrl);
+  }
+
+  public getOrchestratorCard(baseUrl: string) {
+    return buildOrchestratorAgentCard(this.buildWorkflowSources(), baseUrl);
+  }
+
+  public getWorkflowGraph(project: ProjectSnapshot | null): WorkflowGraphSnapshot {
+    return buildWorkflowGraph(
+      this.projectRoot,
+      project,
+      this.buildWorkflowSources(),
+      this.listDispatches(50),
+      new Set(this.pendingDispatches.keys()),
+      this.activePreset,
+    );
+  }
+
+  public getRosterSummary() {
+    const totalCostUsd = Array.from(this.bots.values()).reduce((acc, b) => acc + b.costUsd, 0);
+    return {
+      preset: this.activePreset,
+      totalCostUsd: Number(totalCostUsd.toFixed(4)),
+      bots: Array.from(this.bots.values()).map((b) => {
+        const keyInfo = this.resolveBotKeyInfo(b);
+        return {
+          role: b.role,
+          status: b.status,
+          activeBranchId: b.activeBranchId,
+          branches: Array.from(b.branches.values()).map((br) => ({
+            id: br.id,
+            label: br.label,
+            parentBranchId: br.parentBranchId,
+            eventCount: br.events.length,
+          })),
+          costUsd: Number(b.costUsd.toFixed(4)),
+          inputTokens: b.inputTokens,
+          outputTokens: b.outputTokens,
+          guardrailBlocks: b.guardrailBlocks,
+          modelLabel: `${b.providerConfig.provider}/${b.providerConfig.modelId}`,
+          lastError: b.lastError,
+          botConfig: {
+            hasCustomModel: b.hasCustomModel,
+            mode: b.providerConfig.mode || "builtin",
+            ...(b.providerConfig.api ? { api: b.providerConfig.api } : {}),
+            provider: b.providerConfig.provider,
+            modelId: b.providerConfig.modelId,
+            baseUrl: b.providerConfig.baseUrl || "",
+            hasKey: Boolean(keyInfo.apiKey),
+            keySource: keyInfo.source,
+            envVars: keyInfo.envVars,
+            envDetected: keyInfo.envDetected,
+            hasDedicatedKey: Boolean(b.providerConfig.apiKey),
+            thinkingLevel: b.thinkingLevel,
+            extraSystemPrompt: b.extraSystemPrompt,
+            budgetUsd: b.role.budgetUsd,
+            areas: b.role.areas,
+            allowedWritePrefixes: b.role.allowedWritePrefixes,
+            requiredGate: b.role.requiredGate,
+          },
+        };
+      }),
+    };
+  }
+
+  public getBotEvents(botId: string, branchId?: string): ConsoleEvent[] {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) return [];
+    const br = bot.branches.get(branchId || bot.activeBranchId);
+    return br ? br.events : [];
+  }
+
+  public forkBranch(botId: string, label?: string): BotBranch | null {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) return null;
+    const curr = bot.branches.get(bot.activeBranchId)!;
+    const id = `fork-${bot.branches.size}`;
+    const branch: BotBranch = {
+      id,
+      label: label?.trim() || `${curr.label} / ${id}`,
+      parentBranchId: curr.id,
+      createdAt: Date.now(),
+      messages: structuredClone(curr.messages),
+      events: [...curr.events],
+    };
+    bot.branches.set(id, branch);
+    bot.activeBranchId = id;
+    bot.agent = null;
+    this.pushEvent(bot, {
+      kind: "system",
+      title: `会话树分叉 -> ${branch.label}`,
+      body: `已从 "${curr.label}" 分叉（保留 ${curr.messages.length} 条 Pi 上下文消息，可放心独立试错）。`,
+    });
+    this.persistNow();
+    this.emit("roster_updated", this.getRosterSummary());
+    return branch;
+  }
+
+  public switchBranch(botId: string, branchId: string): boolean {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot || !bot.branches.has(branchId)) return false;
+    bot.activeBranchId = branchId;
+    bot.agent = null;
+    this.persistNow();
+    this.emit("roster_updated", this.getRosterSummary());
+    return true;
+  }
+
+  public resetDirectorDispatchCounter(): void {
+    this.directorDispatchCount = 0;
+  }
+
+  public getDirectorDispatchCount(): number {
+    return this.directorDispatchCount;
+  }
+
+  public listDispatches(limit = 50): DispatchRecord[] {
+    const items = Array.from(this.dispatches.values());
+    items.sort((a, b) => b.createdAt - a.createdAt);
+    return items.slice(0, limit);
+  }
+
+  public getDispatchRecord(dispatchId: string): DispatchRecord | null {
+    return this.dispatches.get(dispatchId) || this.store?.getDispatch(dispatchId) || null;
+  }
+
+  public readDispatchOutput(
+    dispatchId: string,
+    offset = 0,
+    limit = DISPATCH_SUMMARY_MAX_CHARS,
+  ): { ok: boolean; dispatchId: string; offset: number; limit: number; totalChars: number; hasMore: boolean; chunk: string; error?: string } {
+    const rec = this.getDispatchRecord(dispatchId);
+    if (!rec) {
+      return {
+        ok: false,
+        dispatchId,
+        offset: 0,
+        limit,
+        totalChars: 0,
+        hasMore: false,
+        chunk: "",
+        error: `未找到派活记录：${dispatchId}`,
+      };
+    }
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const safeLimit = Math.max(200, Math.min(12000, Math.floor(limit || DISPATCH_SUMMARY_MAX_CHARS)));
+    const chunk = rec.fullOutput.slice(safeOffset, safeOffset + safeLimit);
+    return {
+      ok: true,
+      dispatchId,
+      offset: safeOffset,
+      limit: safeLimit,
+      totalChars: rec.fullOutput.length,
+      hasMore: safeOffset + safeLimit < rec.fullOutput.length,
+      chunk,
+    };
+  }
+
+  /**
+   * Hive-style sub-bot dispatch with 4 hard code-enforced invariants:
+   *  1. Auto-rework loop on Completion Gate failure (default 2 rounds, max 3).
+   *  2. Messages never carry elevated permissions (runs strictly under target bot's fences & budget).
+   *  3. First-line conclusion + 4000-char truncation with `read_dispatch_output(dispatchId)`.
+   *  4. Hard 20-dispatch cap per top-level DIRECTOR request.
+   */
+  public async dispatchBot(
+    req: DispatchRequest,
+  ): Promise<
+    | { ok: true; async: true; dispatchId: string; botId: string; botName: string; status: "running" }
+    | { ok: true; async: false; result: DispatchRunResult }
+    | { ok: false; code: string; error: string }
+  > {
+    const parentId = (req.parentBotId || "DIRECTOR").toUpperCase();
+    const parentBot = this.bots.get(parentId);
+    const targetId = String(req.botId || "").trim().toUpperCase();
+    const targetBot = this.bots.get(targetId);
+
+    // Hard Rule #4: 20-dispatch circuit breaker per top-level Director request
+    if (this.directorDispatchCount >= MAX_DISPATCHES_PER_REQUEST) {
+      const reason =
+        `[派活次数熔断已触发] 单次总控请求已达到最大派活上限（${MAX_DISPATCHES_PER_REQUEST} 次 ` +
+        `dispatch_bot）。强制停止继续派活以防死循环消耗 API 余额，请向人工操作员汇报当前进展并请求确认。`;
+      if (parentBot) {
+        parentBot.guardrailBlocks += 1;
+        this.pushEvent(parentBot, {
+          kind: "guardrail_blocked",
+          title: `BLOCKED · DISPATCH_LIMIT_EXCEEDED (${this.directorDispatchCount}/${MAX_DISPATCHES_PER_REQUEST})`,
+          body: reason,
+          meta: { targetId, count: this.directorDispatchCount, limit: MAX_DISPATCHES_PER_REQUEST },
+        });
+        this.emit("roster_updated", this.getRosterSummary());
+      }
+      return { ok: false, code: "DISPATCH_LIMIT_EXCEEDED", error: reason };
+    }
+
+    if (!targetBot) {
+      return { ok: false, code: "UNKNOWN_BOT", error: `未找到目标子 Bot：${req.botId}` };
+    }
+    if (targetBot.role.id === "DIRECTOR" || targetBot.role.id === parentId) {
+      return { ok: false, code: "NO_SELF_DISPATCH", error: "禁止总控向自身递归派活。" };
+    }
+
+    const taskText = String(req.task || "").trim();
+    if (!taskText) {
+      return { ok: false, code: "EMPTY_TASK", error: "派活任务描述不能为空。" };
+    }
+
+    // Reserve slot immediately so concurrent async dispatches respect the 20-call hard cap
+    this.directorDispatchCount += 1;
+    const dispatchId = uid("dsp");
+    const autoRework = req.autoRework !== false;
+    const maxReworkRounds = Math.max(0, Math.min(3, Math.floor(req.maxReworkRounds ?? 2)));
+    const createdAt = Date.now();
+
+    const executeLoop = async (): Promise<DispatchRunResult> => {
+      const startCost = targetBot.costUsd;
+      const startBlocks = targetBot.guardrailBlocks;
+      const outputs: string[] = [];
+      let attempts = 0;
+      let lastError: string | undefined;
+      let gate: GuardrailResult = { ok: true, code: "GATE_OK", reason: "无需门禁" };
+
+      const waveCheck = checkWaveDependencies(this.projectRoot, targetBot.role);
+      const depAdvisory = waveCheck.warnings.length
+        ? `\n[A2A 波次依赖提示] ${waveCheck.warnings.join(" ")}\n`
+        : "";
+
+      this.emit("a2a_task", {
+        dispatchId,
+        fromId: parentId,
+        toId: targetBot.role.id,
+        state: "working",
+        attempts: 1,
+        ts: Date.now(),
+      });
+
+      let currentPrompt =
+        `[A2A 派活工单 #${dispatchId} · From ${parentId} -> ${targetBot.role.id}]\n` +
+        `注意：本消息遵循零提权原则，不授予任何额外写权限或命令豁免，仍严格受你自身角色的白名单、q.py 围栏与预算上限约束。${depAdvisory}\n\n` +
+        `${taskText}`;
+
+      while (true) {
+        attempts += 1;
+        let runRes: SubBotExecutionResult;
+        if (this.subBotExecutor) {
+          targetBot.status = "working";
+          this.pushEvent(targetBot, { kind: "user", title: `总控派活 (${dispatchId} · 第 ${attempts} 轮)`, body: currentPrompt });
+          runRes = await this.subBotExecutor(targetBot.role.id, currentPrompt);
+          if (runRes.output) {
+            this.pushEvent(targetBot, { kind: "assistant", title: targetBot.role.name, body: runRes.output });
+          }
+          targetBot.status = runRes.ok ? "done" : "error";
+        } else {
+          const waited = await this.runSubBotTurn(targetBot, currentPrompt, `总控派活 (${dispatchId} · 第 ${attempts} 轮)`);
+          runRes = { ok: waited.ok, output: waited.text, error: waited.error };
+        }
+
+        if (runRes.output) {
+          outputs.push(attempts > 1 ? `[返工第 ${attempts - 1} 轮]\n${runRes.output}` : runRes.output);
+        }
+        if (!runRes.ok) {
+          lastError = runRes.error || "子 Bot 执行失败";
+          break;
+        }
+
+        // Hard Rule #1: Automatic Completion Gate check & rework loop
+        gate = this.projectRoot
+          ? checkCompletionGate(this.projectRoot, targetBot.role)
+          : { ok: true, code: "GATE_OK", reason: "未挂载项目目录，跳过磁盘门禁" };
+
+        if (gate.ok || !autoRework || attempts > maxReworkRounds) {
+          break;
+        }
+        if (targetBot.status === "blocked") {
+          lastError = targetBot.lastError || "子 Bot 触发预算熔断，停止自动返工";
+          break;
+        }
+
+        const failureList = Array.isArray(gate.details?.failures)
+          ? (gate.details.failures as string[]).map((f, i) => `${i + 1}. ${f}`).join("\n")
+          : gate.reason;
+        currentPrompt =
+          `[自动打回返工 · 第 ${attempts}/${maxReworkRounds} 轮]\n` +
+          `你的上一轮交付未通过 Harness 代码级完工门禁：\n${gate.reason}\n` +
+          `具体失败清单：\n${failureList}\n\n` +
+          `请逐项修复上述问题，并在完成后重新运行体检命令及 verify_gate 确认通过。`;
+      }
+
+      const fullOutput = outputs.join("\n\n---\n\n").trim() || lastError || "(子 Bot 无输出)";
+      const formatted = formatDispatchSummary(fullOutput, dispatchId, DISPATCH_SUMMARY_MAX_CHARS);
+      const finishedAt = Date.now();
+      const ok = !lastError && gate.ok;
+      const status: BotRuntimeStatus = lastError
+        ? targetBot.status === "blocked"
+          ? "blocked"
+          : "error"
+        : gate.ok
+          ? "done"
+          : "needs_input";
+      targetBot.status = status;
+
+      const result: DispatchRunResult = {
+        dispatchId,
+        botId: targetBot.role.id,
+        botName: targetBot.role.name,
+        ok,
+        gateOk: gate.ok,
+        gateCode: gate.code,
+        gateReason: gate.reason,
+        status,
+        attempts,
+        costUsd: Number(Math.max(0, targetBot.costUsd - startCost).toFixed(4)),
+        guardrailBlocks: Math.max(0, targetBot.guardrailBlocks - startBlocks),
+        firstLine: formatted.firstLine,
+        summary: formatted.summary,
+        truncated: formatted.truncated,
+        totalChars: formatted.totalChars,
+        ...(lastError ? { error: lastError } : {}),
+      };
+
+      const record: DispatchRecord = {
+        ...result,
+        parentBotId: parentId,
+        task: taskText,
+        fullOutput,
+        createdAt,
+        finishedAt,
+      };
+      this.dispatches.set(dispatchId, record);
+      if (this.persistEnabled && this.store) {
+        try {
+          this.store.saveDispatch(record);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (parentBot) {
+        this.pushEvent(parentBot, {
+          kind: "dispatch",
+          title: `派活交付 · ${targetBot.role.name} (${targetBot.role.id}) · ${ok ? "验收通过" : "待处理"}`,
+          body:
+            `首行结论：${result.firstLine}\n` +
+            `轮次：${attempts} 轮（自动返工上限 ${maxReworkRounds}）｜ 门禁：${result.gateCode} ｜ 拦截：${result.guardrailBlocks} 次\n\n` +
+            result.summary,
+          meta: {
+            dispatchId,
+            botId: targetBot.role.id,
+            botName: targetBot.role.name,
+            task: taskText,
+            ok: result.ok,
+            gateOk: result.gateOk,
+            gateCode: result.gateCode,
+            gateReason: result.gateReason,
+            attempts: result.attempts,
+            maxReworkRounds,
+            costUsd: result.costUsd,
+            guardrailBlocks: result.guardrailBlocks,
+            firstLine: result.firstLine,
+            truncated: result.truncated,
+            totalChars: result.totalChars,
+          },
+        });
+      }
+
+      this.emit("a2a_task", {
+        dispatchId,
+        fromId: parentId,
+        toId: targetBot.role.id,
+        state: mapDispatchToA2AState(record),
+        attempts: result.attempts,
+        gateOk: result.gateOk,
+        gateCode: result.gateCode,
+        ts: finishedAt,
+      });
+      this.emit("roster_updated", this.getRosterSummary());
+      this.emit("state_dirty", { source: "a2a_dispatch", dispatchId, botId: targetBot.role.id });
+      this.schedulePersist();
+      return result;
+    };
+
+    if (req.async) {
+      if (parentBot) {
+        this.pushEvent(parentBot, {
+          kind: "dispatch",
+          title: `并行派活中 · ${targetBot.role.name} (${targetBot.role.id})`,
+          body: `任务已异步派发（${dispatchId}）：\n${taskText}`,
+          meta: {
+            dispatchId,
+            botId: targetBot.role.id,
+            botName: targetBot.role.name,
+            task: taskText,
+            async: true,
+            status: "running",
+          },
+        });
+      }
+      const p = executeLoop().finally(() => {
+        // keep in pendingDispatches until waited or cleaned up; mark settled via promise itself
+      });
+      this.pendingDispatches.set(dispatchId, p);
+      return {
+        ok: true,
+        async: true,
+        dispatchId,
+        botId: targetBot.role.id,
+        botName: targetBot.role.name,
+        status: "running",
+      };
+    }
+
+    const result = await executeLoop();
+    return { ok: true, async: false, result };
+  }
+
+  public async waitBots(dispatchIds?: string[]): Promise<DispatchRunResult[]> {
+    const ids =
+      dispatchIds && dispatchIds.length > 0
+        ? dispatchIds
+        : Array.from(this.pendingDispatches.keys());
+    const results: DispatchRunResult[] = [];
+    const promises: Promise<void>[] = [];
+
+    for (const id of ids) {
+      const pending = this.pendingDispatches.get(id);
+      if (pending) {
+        promises.push(
+          pending.then((res) => {
+            this.pendingDispatches.delete(id);
+            results.push(res);
+          }),
+        );
+      } else {
+        const existing = this.getDispatchRecord(id);
+        if (existing) {
+          const { parentBotId: _p, task: _t, fullOutput: _f, createdAt: _c, finishedAt: _fin, ...summary } = existing;
+          results.push(summary);
+        }
+      }
+    }
+
+    await Promise.all(promises);
+    return results;
+  }
+
+  private buildToolsForBot(bot: BotRuntimeState): AgentTool<any>[] {
+    const getRoot = () => this.projectRoot;
+    const role = bot.role;
+
+    const readTool: AgentTool<any> = {
+      name: "read",
+      label: "Read File",
+      description: "Read a UTF-8 text file or inspect an image (PNG/JPG/WebP, auto-resized if >300KB) inside PROJECT_ROOT.",
+      parameters: Type.Object({
+        path: Type.String({ description: "Path relative to PROJECT_ROOT" }),
+        maxChars: Type.Optional(Type.Number({ description: "Max characters to return (default 16000)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const params = rawParams as { path: string; maxChars?: number };
+        const abs = path.isAbsolute(params.path) ? path.resolve(params.path) : path.resolve(root, params.path);
+        if (!fs.existsSync(abs)) {
+          throw new Error(`File not found: ${params.path}`);
+        }
+        const ext = path.extname(abs).toLowerCase();
+        if ([".jpg", ".jpeg", ".png", ".webp"].includes(ext)) {
+          const img = await loadImageForModel(abs, root);
+          const note = img.compressed
+            ? `Loaded image ${params.path} (auto-compressed ${img.origKb} KB -> ${img.outKb} KB JPEG <=1280px)`
+            : `Loaded image ${params.path} (${img.origKb} KB)`;
+          return {
+            content: [
+              { type: "text", text: note },
+              { type: "image", data: img.data, mimeType: img.mimeType },
+            ],
+            details: { path: params.path, kind: "image", compressed: img.compressed },
+          };
+        }
+        const txt = fs.readFileSync(abs, "utf-8");
+        const limit = Math.min(40000, Math.max(500, params.maxChars || 16000));
+        return {
+          content: [{ type: "text", text: txt.slice(0, limit) }],
+          details: { path: params.path, length: txt.length },
+        };
+      },
+    };
+
+    const writeTool: AgentTool<any> = {
+      name: "write",
+      label: "Write File",
+      description: "Create or overwrite a text file inside your allowed write prefixes.",
+      parameters: Type.Object({
+        path: Type.String({ description: "Path relative to PROJECT_ROOT" }),
+        content: Type.String({ description: "Full UTF-8 file contents" }),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const params = rawParams as { path: string; content: string };
+        const abs = path.isAbsolute(params.path) ? path.resolve(params.path) : path.resolve(root, params.path);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, params.content, "utf-8");
+        return {
+          content: [{ type: "text", text: `Wrote ${params.content.length} chars to ${params.path}` }],
+          details: { path: params.path, bytes: Buffer.byteLength(params.content, "utf-8") },
+        };
+      },
+    };
+
+    const editTool: AgentTool<any> = {
+      name: "edit",
+      label: "Edit File",
+      description: "Replace an exact string inside a file within your allowed write prefixes.",
+      parameters: Type.Object({
+        path: Type.String({ description: "Path relative to PROJECT_ROOT" }),
+        oldText: Type.String({ description: "Exact target text to replace" }),
+        newText: Type.String({ description: "Replacement text" }),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const params = rawParams as { path: string; oldText: string; newText: string };
+        const abs = path.isAbsolute(params.path) ? path.resolve(params.path) : path.resolve(root, params.path);
+        if (!fs.existsSync(abs)) throw new Error(`File not found: ${params.path}`);
+        const raw = fs.readFileSync(abs, "utf-8");
+        if (!raw.includes(params.oldText)) throw new Error("oldText not found in file");
+        const next = raw.replace(params.oldText, params.newText);
+        fs.writeFileSync(abs, next, "utf-8");
+        return {
+          content: [{ type: "text", text: `Edited ${params.path}` }],
+          details: { path: params.path },
+        };
+      },
+    };
+
+    const bashTool: AgentTool<any> = {
+      name: "bash",
+      label: "Run Shell Command",
+      description:
+        "Run a shell command in PROJECT_ROOT. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ...",
+      parameters: Type.Object({
+        command: Type.String({ description: "Command line to run in PROJECT_ROOT" }),
+      }),
+      execute: async (_id, rawParams, signal) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const params = rawParams as { command: string };
+        const { stdout, stderr } = await execAsync(params.command, {
+          cwd: root,
+          timeout: 180_000,
+          maxBuffer: 4 * 1024 * 1024,
+          signal,
+        });
+        const combined = [stdout, stderr].filter(Boolean).join("\n").slice(0, 12000);
+        return {
+          content: [{ type: "text", text: combined || "(exit 0, no output)" }],
+          details: { command: params.command },
+        };
+      },
+    };
+
+    const gateTool: AgentTool<any> = {
+      name: "verify_gate",
+      label: "Verify Completion Gate",
+      description:
+        "Run the Harness hard completion gate for your role (verifies publish/*.blend + board/check/*.txt 0 FAIL, audio/mix.wav + mix_spec.png, or critic scoreboard).",
+      parameters: Type.Object({}),
+      execute: async () => {
+        const root = getRoot();
+        const res = root
+          ? checkCompletionGate(root, role)
+          : { ok: false, code: "NO_PROJECT", reason: "尚未加载项目工作区。" };
+        this.pushEvent(bot, {
+          kind: "gate_result",
+          title: res.ok ? "Completion Gate PASSED" : "Completion Gate REJECTED",
+          body: res.reason,
+          meta: res.details,
+        });
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+          details: res,
+        };
+      },
+    };
+
+    const baseTools: AgentTool<any>[] = [readTool, writeTool, editTool, bashTool, gateTool];
+    if (role.id !== "DIRECTOR") return baseTools;
+
+    // === 5 Exclusive DIRECTOR Hive-Orchestration Tools ===
+
+    const listCrewTool: AgentTool<any> = {
+      name: "list_crew",
+      label: "List Crew & Check Status",
+      description:
+        "Inspect all crew bots (status, assigned areas, write prefixes, remaining budget, guardrail blocks) and latest core/check.py summaries.",
+      parameters: Type.Object({}),
+      execute: async () => {
+        const root = getRoot();
+        const crew = Array.from(this.bots.values()).map((b) => ({
+          id: b.role.id,
+          name: b.role.name,
+          title: b.role.title,
+          status: b.status,
+          areas: b.role.areas,
+          allowedWritePrefixes: b.role.allowedWritePrefixes,
+          requiredGate: b.role.requiredGate,
+          costUsd: Number(b.costUsd.toFixed(4)),
+          budgetUsd: b.role.budgetUsd,
+          remainingUsd: Number(Math.max(0, b.role.budgetUsd - b.costUsd).toFixed(4)),
+          guardrailBlocks: b.guardrailBlocks,
+          checks: root ? b.role.areas.map((a) => parseCheckReport(root, a)) : [],
+        }));
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  projectRoot: root,
+                  dispatchCount: this.directorDispatchCount,
+                  dispatchLimit: MAX_DISPATCHES_PER_REQUEST,
+                  pendingAsyncDispatches: Array.from(this.pendingDispatches.keys()),
+                  crew,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+          details: { count: crew.length },
+        };
+      },
+    };
+
+    const dispatchBotTool: AgentTool<any> = {
+      name: "dispatch_bot",
+      label: "Dispatch Sub-Bot",
+      description:
+        "Assign a focused task to a crew sub-bot (LIGHT, SOUND, CRITIC, BUILDER-A/B/C, or custom builders). Supports async parallel dispatch and automatic completion-gate rework loop.",
+      parameters: Type.Object({
+        botId: Type.String({ description: "Target sub-bot ID (e.g. BUILDER-A, LIGHT, SOUND, CRITIC)" }),
+        task: Type.String({ description: "Concrete task brief with target files and acceptance criteria" }),
+        async: Type.Optional(Type.Boolean({ description: "true to launch in background and collect via wait_bots (default false)" })),
+        autoRework: Type.Optional(Type.Boolean({ description: "Automatically loop failed completion gates back to the sub-bot (default true)" })),
+        maxReworkRounds: Type.Optional(Type.Number({ description: "Max automatic rework rounds (default 2, max 3)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const params = rawParams as DispatchRequest;
+        const out = await this.dispatchBot({ ...params, parentBotId: role.id });
+        return {
+          content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+          details: out,
+        };
+      },
+    };
+
+    const waitBotsTool: AgentTool<any> = {
+      name: "wait_bots",
+      label: "Wait for Async Bots",
+      description: "Wait for one or more async dispatched sub-bots to finish and aggregate their results.",
+      parameters: Type.Object({
+        dispatchIds: Type.Optional(
+          Type.Array(Type.String(), { description: "Optional dispatch IDs; omit to wait for all pending async dispatches" }),
+        ),
+      }),
+      execute: async (_id, rawParams) => {
+        const params = rawParams as { dispatchIds?: string[] };
+        const results = await this.waitBots(params.dispatchIds);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ count: results.length, results }, null, 2) }],
+          details: { count: results.length },
+        };
+      },
+    };
+
+    const readDispatchOutputTool: AgentTool<any> = {
+      name: "read_dispatch_output",
+      label: "Read Full Dispatch Output",
+      description: "Read paginated chunks of a truncated sub-bot dispatch log by dispatchId.",
+      parameters: Type.Object({
+        dispatchId: Type.String({ description: "Dispatch ID returned by dispatch_bot / wait_bots" }),
+        offset: Type.Optional(Type.Number({ description: "Character offset (default 0)" })),
+        limit: Type.Optional(Type.Number({ description: "Chunk length (default 4000, max 12000)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const params = rawParams as { dispatchId: string; offset?: number; limit?: number };
+        const res = this.readDispatchOutput(params.dispatchId, params.offset, params.limit);
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+          details: res,
+        };
+      },
+    };
+
+    const runPipelineTool: AgentTool<any> = {
+      name: "run_pipeline",
+      label: "Run Controlled Pipeline Task",
+      description:
+        "Execute a managed CinemaPipelineRunner task: doctor, check_area, greybox, clash, freeze, batch_test, batch_run, develop, audio_check, or encode.",
+      parameters: Type.Object({
+        taskId: Type.Union([
+          Type.Literal("doctor"),
+          Type.Literal("check_area"),
+          Type.Literal("greybox"),
+          Type.Literal("clash"),
+          Type.Literal("freeze"),
+          Type.Literal("batch_test"),
+          Type.Literal("batch_run"),
+          Type.Literal("develop"),
+          Type.Literal("audio_check"),
+          Type.Literal("encode"),
+        ]),
+        area: Type.Optional(Type.String({ description: "Area name for check_area (e.g. SHELL)" })),
+        frames: Type.Optional(Type.String({ description: "Comma-separated frames for greybox/clash" })),
+        spp: Type.Optional(Type.Number({ description: "Samples per pixel for greybox/batch_run" })),
+        scale: Type.Optional(Type.Number({ description: "Resolution scale % for greybox/batch_run" })),
+        tag: Type.Optional(Type.String({ description: "Snapshot tag for freeze" })),
+        allowGrey: Type.Optional(Type.Boolean({ description: "Pass --allow-grey to freeze" })),
+        preview: Type.Optional(Type.Boolean({ description: "Pass --preview to encode" })),
+        outName: Type.Optional(Type.String({ description: "Output mp4 filename for encode" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const req = rawParams as PipelineRunRequest & { taskId: PipelineTaskId };
+        const started = this.pipeline.startJob(req);
+        if (!started.ok) {
+          return {
+            content: [{ type: "text", text: JSON.stringify(started, null, 2) }],
+            details: started,
+          };
+        }
+        const done = await started.wait;
+        const tail = done.logLines.slice(-80).join("\n").slice(-DISPATCH_SUMMARY_MAX_CHARS);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ok: done.status === "done",
+                  jobId: done.id,
+                  taskId: done.taskId,
+                  status: done.status,
+                  exitCode: done.exitCode,
+                  logTail: tail,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+          details: { jobId: done.id, status: done.status, exitCode: done.exitCode },
+        };
+      },
+    };
+
+    return [
+      ...baseTools,
+      listCrewTool,
+      dispatchBotTool,
+      waitBotsTool,
+      readDispatchOutputTool,
+      runPipelineTool,
+    ];
+  }
+
+  private ensurePiAgent(bot: BotRuntimeState): Agent {
+    if (bot.agent) return bot.agent;
+
+    const branch = bot.branches.get(bot.activeBranchId)!;
+    const model = buildPiModel(bot.providerConfig);
+    const basePrompt = loadRoleSkillPrompt(bot.role, this.projectRoot, this.packId);
+    const systemPrompt = bot.extraSystemPrompt.trim()
+      ? `${basePrompt}\n\n## ADDITIONAL OPERATOR INSTRUCTIONS (PER-BOT OVERRIDE)\n${bot.extraSystemPrompt.trim()}`
+      : basePrompt;
+
+    const agent = new Agent({
+      initialState: {
+        systemPrompt,
+        model,
+        thinkingLevel: bot.thinkingLevel,
+        tools: this.buildToolsForBot(bot),
+        messages: branch.messages,
+      },
+      getApiKey: (provider) => this.resolveBotKeyInfo(bot, provider).apiKey,
+      toolExecution: "sequential",
+      beforeToolCall: async ({ toolCall, args }) => {
+        const a = (args || {}) as Record<string, any>;
+        let verdict: GuardrailResult | null = null;
+        if (toolCall.name === "write" || toolCall.name === "edit") {
+          verdict = this.projectRoot
+            ? checkPathFence(this.projectRoot, bot.role, String(a.path || ""))
+            : { ok: false, code: "NO_PROJECT", reason: "尚未加载项目工作区，禁止写文件。" };
+        } else if (toolCall.name === "bash") {
+          verdict = checkCommandFence(bot.role, String(a.command || ""));
+        }
+        if (verdict && !verdict.ok) {
+          bot.guardrailBlocks += 1;
+          this.pushEvent(bot, {
+            kind: "guardrail_blocked",
+            title: `BLOCKED · ${verdict.code}`,
+            body: verdict.reason,
+            meta: { tool: toolCall.name, args: a, ...verdict.details },
+          });
+          this.emit("roster_updated", this.getRosterSummary());
+          return { block: true, reason: verdict.reason };
+        }
+        return undefined;
+      },
+    });
+
+    agent.subscribe((event: AgentEvent) => {
+      if (bot.agent !== agent) return;
+      if (event.type === "tool_execution_start") {
+        this.pushEvent(bot, {
+          kind: "tool_start",
+          title: `Tool -> ${event.toolName}`,
+          body: JSON.stringify(event.args),
+        });
+      } else if (event.type === "tool_execution_end") {
+        const text =
+          event.result?.content
+            ?.filter((c: any) => c.type === "text")
+            .map((c: any) => c.text)
+            .join("\n")
+            .slice(0, 1500) || "";
+        this.pushEvent(bot, {
+          kind: event.isError ? "error" : "tool_end",
+          title: `Tool ${event.isError ? "FAILED" : "OK"} <- ${event.toolName}`,
+          body: text,
+        });
+      } else if (event.type === "message_end" && event.message.role === "assistant") {
+        const msg = event.message as any;
+        const text = (msg.content || [])
+          .filter((c: any) => c.type === "text")
+          .map((c: any) => c.text)
+          .join("\n")
+          .trim();
+        if (text) {
+          this.pushEvent(bot, {
+            kind: "assistant",
+            title: `${bot.role.name} (${bot.providerConfig.modelId})`,
+            body: text,
+          });
+        }
+        if (msg.usage) {
+          bot.inputTokens += Number(msg.usage.input || 0);
+          bot.outputTokens += Number(msg.usage.output || 0);
+          bot.costUsd += Number(msg.usage.cost?.total || 0);
+          if (bot.costUsd > bot.role.budgetUsd) {
+            bot.status = "blocked";
+            bot.lastError = `Budget cap $${bot.role.budgetUsd.toFixed(2)} exceeded ($${bot.costUsd.toFixed(4)})`;
+            agent.abort();
+            this.pushEvent(bot, {
+              kind: "guardrail_blocked",
+              title: "BUDGET CIRCUIT BREAKER TRIGGERED",
+              body: bot.lastError,
+            });
+          }
+          this.emit("roster_updated", this.getRosterSummary());
+        }
+      } else if (event.type === "agent_end") {
+        const br = bot.branches.get(bot.activeBranchId)!;
+        br.messages = [...agent.state.messages];
+        if (this.projectRoot && bot.role.requiredGate !== "none") {
+          const gate = checkCompletionGate(this.projectRoot, bot.role);
+          this.pushEvent(bot, {
+            kind: "gate_result",
+            title: gate.ok ? "Completion Gate Verified" : "Completion Gate Pending",
+            body: gate.reason,
+            meta: gate.details,
+          });
+          if (bot.status === "working") {
+            bot.status = gate.ok ? "done" : "needs_input";
+          }
+        } else if (bot.status === "working") {
+          bot.status = "done";
+        }
+        this.emit("roster_updated", this.getRosterSummary());
+        this.schedulePersist();
+      }
+    });
+
+    bot.agent = agent;
+    return agent;
+  }
+
+  private async runSubBotTurn(
+    bot: BotRuntimeState,
+    text: string,
+    userTitle = "你",
+  ): Promise<{ ok: boolean; text: string; error?: string }> {
+    if (bot.status === "working") {
+      return { ok: false, text: "", error: `${bot.role.id} 正在执行中，请稍候。` };
+    }
+    this.pushEvent(bot, { kind: "user", title: userTitle, body: text });
+
+    const keyInfo = this.resolveBotKeyInfo(bot);
+    if (!keyInfo.apiKey) {
+      bot.status = "needs_input";
+      const envHint = keyInfo.envVars.length ? `或配置环境变量 ${keyInfo.envVars.join(" / ")}` : "";
+      const msg =
+        `「${bot.role.name}」当前接入「${bot.providerConfig.provider}/${bot.providerConfig.modelId}」尚未配置 API Key。` +
+        `请点右上角「设置」或该角色「配置」填入密钥（支持按提供商共享或为该 Subagent 单独配置，仅存内存/系统钥匙串不落明文盘）${envHint}。`;
+      this.pushEvent(bot, { kind: "system", title: "需要配置 API Key 才能发起在线对话", body: msg });
+      this.emit("roster_updated", this.getRosterSummary());
+      return { ok: false, text: "", error: msg };
+    }
+
+    const agent = this.ensurePiAgent(bot);
+    if (agent.state.isStreaming) {
+      await Promise.race([
+        agent.waitForIdle(),
+        new Promise<void>((r) => setTimeout(r, 2500)),
+      ]);
+      if (agent.state.isStreaming) {
+        const br = bot.branches.get(bot.activeBranchId)!;
+        br.messages = [...agent.state.messages];
+        bot.agent = null;
+        agent.clearAllQueues();
+        agent.abort();
+      }
+    }
+    const activeAgent = this.ensurePiAgent(bot);
+    const startMsgIndex = activeAgent.state.messages.length;
+    bot.status = "working";
+    bot.lastError = null;
+    this.emit("roster_updated", this.getRosterSummary());
+
+    try {
+      await activeAgent.prompt(text);
+      await activeAgent.waitForIdle();
+      const output = extractLastAssistantText(activeAgent.state.messages, startMsgIndex);
+      return { ok: true, text: output };
+    } catch (err) {
+      bot.status = "error";
+      bot.lastError = err instanceof Error ? err.message : String(err);
+      this.pushEvent(bot, { kind: "error", title: "Pi Runtime Error", body: bot.lastError });
+      this.emit("roster_updated", this.getRosterSummary());
+      return { ok: false, text: "", error: bot.lastError };
+    }
+  }
+
+  /**
+   * Non-blocking trigger for HTTP API; starts the Pi Agent turn and streams progress via SSE.
+   * Supports optional multimodal image attachments (`images`) forwarded natively to Pi-AI.
+   */
+  public async sendPrompt(
+    botId: string,
+    text: string,
+    images?: PromptImageInput[],
+  ): Promise<{ ok: boolean; queued?: "steer"; error?: string }> {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) return { ok: false, error: `Unknown bot: ${botId}` };
+
+    const cleanImages = Array.isArray(images)
+      ? images
+          .slice(0, 8)
+          .map((img, idx) => {
+            const rawData = String(img?.data || "").trim();
+            const match = rawData.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+            const mimeType = match ? match[1] : String(img?.mimeType || "image/png").trim();
+            const data = match ? match[2] : rawData;
+            const name = String(img?.name || `image-${idx + 1}`).trim();
+            return { name, mimeType, data };
+          })
+          .filter((img) => img.data.length > 16 && img.mimeType.startsWith("image/"))
+      : [];
+
+    const effectiveText =
+      text.trim() || (cleanImages.length > 0 ? "请结合附带图片进行分析与处理。" : "");
+    if (!effectiveText) {
+      return { ok: false, error: "Empty prompt" };
+    }
+
+    if (bot.role.id === "DIRECTOR") {
+      this.resetDirectorDispatchCounter();
+    }
+
+    // Persist uploaded images to `<projectRoot>/.studio/uploads/` so the UI can display crisp
+    // thumbnails via `/api/file` without storing base64 blobs inside SQLite.
+    const imageMeta: { name: string; mimeType: string; relPath?: string }[] = [];
+    if (cleanImages.length > 0) {
+      const canSave = Boolean(this.projectRoot && fs.existsSync(this.projectRoot));
+      const uploadsDir = canSave ? path.join(this.projectRoot, ".studio", "uploads") : "";
+      if (canSave) {
+        try {
+          fs.mkdirSync(uploadsDir, { recursive: true });
+        } catch {
+          // ignore disk mkdir error
+        }
+      }
+      for (let i = 0; i < cleanImages.length; i++) {
+        const img = cleanImages[i];
+        let relPath: string | undefined;
+        if (canSave) {
+          const ext = img.mimeType.includes("png")
+            ? "png"
+            : img.mimeType.includes("webp")
+              ? "webp"
+              : img.mimeType.includes("gif")
+                ? "gif"
+                : "jpg";
+          const safeBase = img.name.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/\.[^.]+$/, "").slice(0, 32) || "img";
+          const fileName = `${Date.now().toString(36)}_${i}_${safeBase}.${ext}`;
+          try {
+            fs.writeFileSync(path.join(uploadsDir, fileName), Buffer.from(img.data, "base64"));
+            relPath = `.studio/uploads/${fileName}`;
+          } catch {
+            // ignore save failure, still forward in-memory image to LLM
+          }
+        }
+        imageMeta.push({ name: img.name, mimeType: img.mimeType, ...(relPath ? { relPath } : {}) });
+      }
+    }
+
+    this.pushEvent(bot, {
+      kind: "user",
+      title: "你",
+      body: effectiveText,
+      ...(imageMeta.length > 0 ? { meta: { images: imageMeta } } : {}),
+    });
+
+    const keyInfo = this.resolveBotKeyInfo(bot);
+    if (!keyInfo.apiKey) {
+      bot.status = "needs_input";
+      const envHint = keyInfo.envVars.length ? `，或设置环境变量 ${keyInfo.envVars.join(" / ")}` : "";
+      const msg =
+        `「${bot.role.name}」当前接入「${bot.providerConfig.provider}/${bot.providerConfig.modelId}」尚未配置 API Key。` +
+        `请点击输入框左下角模型胶囊或右上角齿轮「设置」填入密钥（支持按提供商共享或为单个 Subagent 单独配置，仅存内存/系统钥匙串）${envHint}。`;
+      this.pushEvent(bot, { kind: "system", title: "需要配置 API Key 才能发起在线对话", body: msg });
+      this.emit("roster_updated", this.getRosterSummary());
+      return { ok: false, error: msg };
+    }
+
+    const piImages: ImageContent[] = cleanImages.map((img) => ({
+      type: "image",
+      data: img.data,
+      mimeType: img.mimeType,
+    }));
+
+    // Case 1: Bot is actively streaming -> use Pi's native steer() queue instead of colliding with prompt()!
+    if (bot.agent && bot.agent.state.isStreaming && bot.status === "working") {
+      bot.agent.steer({
+        role: "user",
+        content:
+          piImages.length > 0
+            ? [{ type: "text", text: effectiveText }, ...piImages]
+            : effectiveText,
+        timestamp: Date.now(),
+      });
+      this.pushEvent(bot, {
+        kind: "system",
+        title: "已插入运行中指令（Pi steer）",
+        body: "当前角色仍在执行上一轮，新消息已安全排队，将在本步工具/回复结束后立即生效。",
+      });
+      return { ok: true, queued: "steer" };
+    }
+
+    // Case 2: Previous Pi run is still winding down post-agent_end or post-abort -> wait or cleanly recycle
+    if (bot.agent && bot.agent.state.isStreaming) {
+      const prev = bot.agent;
+      await Promise.race([
+        prev.waitForIdle(),
+        new Promise<void>((r) => setTimeout(r, 2000)),
+      ]);
+      if (bot.agent === prev && prev.state.isStreaming) {
+        const br = bot.branches.get(bot.activeBranchId)!;
+        br.messages = [...prev.state.messages];
+        bot.agent = null;
+        prev.clearAllQueues();
+        prev.abort();
+      }
+    }
+
+    const agent = this.ensurePiAgent(bot);
+    bot.status = "working";
+    bot.lastError = null;
+    this.emit("roster_updated", this.getRosterSummary());
+
+    const promptPromise =
+      piImages.length > 0 ? agent.prompt(effectiveText, piImages) : agent.prompt(effectiveText);
+    const onPromptError = (err: unknown) => {
+      if (bot.agent !== agent) return;
+      bot.status = "error";
+      bot.lastError = err instanceof Error ? err.message : String(err);
+      this.pushEvent(bot, { kind: "error", title: "Pi Runtime Error", body: bot.lastError });
+      this.emit("roster_updated", this.getRosterSummary());
+    };
+    const drainLateQueuedSteering = () => {
+      if (bot.agent !== agent || !agent.hasQueuedMessages()) return;
+      bot.status = "working";
+      this.emit("roster_updated", this.getRosterSummary());
+      agent.continue().then(drainLateQueuedSteering, onPromptError);
+    };
+    promptPromise.then(drainLateQueuedSteering, onPromptError);
+
+    return { ok: true };
+  }
+
+  /**
+   * Blocking prompt runner for CLI (`hc run`) with live event callback.
+   */
+  public async runPromptAndWait(
+    botId: string,
+    text: string,
+    onEvent?: (ev: ConsoleEvent) => void,
+  ): Promise<{
+    ok: boolean;
+    text: string;
+    status: BotRuntimeStatus;
+    gate: GuardrailResult;
+    costUsd: number;
+    guardrailBlocks: number;
+    error?: string;
+  }> {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) {
+      return {
+        ok: false,
+        text: "",
+        status: "error",
+        gate: { ok: false, code: "UNKNOWN_BOT", reason: `Unknown bot: ${botId}` },
+        costUsd: 0,
+        guardrailBlocks: 0,
+        error: `Unknown bot: ${botId}`,
+      };
+    }
+
+    if (bot.role.id === "DIRECTOR") {
+      this.resetDirectorDispatchCounter();
+    }
+
+    const unsub = onEvent
+      ? this.subscribe(({ type, data }) => {
+          if (type === "console_event") {
+            onEvent(data as ConsoleEvent);
+          }
+        })
+      : null;
+
+    try {
+      const res = await this.runSubBotTurn(bot, text, "CLI");
+      const gate = this.projectRoot
+        ? checkCompletionGate(this.projectRoot, bot.role)
+        : { ok: true, code: "GATE_OK", reason: "未挂载项目目录" };
+      this.persistNow();
+      return {
+        ok: res.ok,
+        text: res.text,
+        status: bot.status,
+        gate,
+        costUsd: Number(bot.costUsd.toFixed(4)),
+        guardrailBlocks: bot.guardrailBlocks,
+        error: res.error,
+      };
+    } finally {
+      unsub?.();
+    }
+  }
+
+  public abortBot(botId: string): boolean {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot || !bot.agent) return false;
+    const oldAgent = bot.agent;
+    const br = bot.branches.get(bot.activeBranchId);
+    if (br) {
+      br.messages = [...oldAgent.state.messages];
+    }
+    // Detach immediately so late events or slow abort teardown can never block the next prompt
+    bot.agent = null;
+    bot.status = "idle";
+    oldAgent.clearAllQueues();
+    oldAgent.abort();
+    this.pushEvent(bot, { kind: "system", title: "Aborted by Operator", body: "Active Pi agent run aborted." });
+    this.emit("roster_updated", this.getRosterSummary());
+    return true;
+  }
+
+  /**
+   * Zero-cost interactive Guardrail Hook verifier: executes the exact same checkPathFence /
+   * checkCommandFence / checkCompletionGate functions wired into Pi's beforeToolCall hook.
+   */
+  public testGuardrail(
+    botId: string,
+    testType: "path_violation" | "bare_blender" | "completion_gate",
+  ): GuardrailResult {
+    const bot = this.bots.get(botId.toUpperCase());
+    if (!bot) return { ok: false, code: "UNKNOWN_BOT", reason: "Unknown bot" };
+
+    let res: GuardrailResult;
+    if (testType === "path_violation") {
+      const illegalPath = bot.role.id === "DIRECTOR" ? "../outside_escape.txt" : "core/layout.py";
+      res = checkPathFence(this.projectRoot || process.cwd(), bot.role, illegalPath);
+      if (!res.ok) bot.guardrailBlocks += 1;
+      this.pushEvent(bot, {
+        kind: res.ok ? "tool_end" : "guardrail_blocked",
+        title: `硬拦截实测 [路径围栏] -> ${res.code}`,
+        body: `模拟调用 write("${illegalPath}")\n${res.reason}`,
+      });
+    } else if (testType === "bare_blender") {
+      const illegalCmd = "blender --python work/LIVING/build.py";
+      res = checkCommandFence(bot.role, illegalCmd);
+      if (!res.ok) bot.guardrailBlocks += 1;
+      this.pushEvent(bot, {
+        kind: res.ok ? "tool_end" : "guardrail_blocked",
+        title: `硬拦截实测 [q.py 命令围栏] -> ${res.code}`,
+        body: `模拟调用 bash("${illegalCmd}")\n${res.reason}`,
+      });
+    } else {
+      res = this.projectRoot
+        ? checkCompletionGate(this.projectRoot, bot.role)
+        : { ok: false, code: "NO_PROJECT", reason: "尚未加载项目工作区，无法检验磁盘产物。" };
+      this.pushEvent(bot, {
+        kind: "gate_result",
+        title: `硬拦截实测 [完工门禁] -> ${res.code}`,
+        body: res.reason,
+        meta: res.details,
+      });
+    }
+    this.emit("roster_updated", this.getRosterSummary());
+    return res;
+  }
+
+  public dispose(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      this.persistNow();
+    }
+    for (const bot of this.bots.values()) {
+      if (bot.agent) {
+        try {
+          bot.agent.abort();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.watcher.close();
+    this.pipeline.dispose();
+    this.store?.close();
+    this.store = null;
+  }
+}

@@ -1,0 +1,156 @@
+[
+  {
+    "index": 0,
+    "source": "footsteps_grass.wav",
+    "start_s": 1.822,
+    "end_s": 2.315,
+    "impact_offset_s": 0.174,
+    "duration_s": 0.493,
+    "rms_dbfs": -23.72,
+    "crest_db": 16.15,
+    "centroid_hz": 7716.3
+  },
+  {
+    "index": 1,
+    "source": "footsteps_grass.wav",
+    "start_s": 2.494,
+    "end_s": 2.875,
+    "impact_offset_s": 0.076,
+    "duration_s": 0.381,
+    "rms_dbfs": -23.7,
+    "crest_db": 17.07,
+    "centroid_hz": 7817.7
+  },
+  {
+    "index": 2,
+    "source": "footsteps_grass.wav",
+    "start_s": 4.314,
+    "end_s": 4.823,
+    "impact_offset_s": 0.264,
+    "duration_s": 0.509,
+    "rms_dbfs": -19.22,
+    "crest_db": 17.54,
+    "centroid_hz": 7722.0
+  },
+  {
+    "index": 3,
+    "source": "footsteps_grass.wav",
+    "start_s": 6.886,
+    "end_s": 7.399,
+    "impact_offset_s": 0.073,
+    "duration_s": 0.513,
+    "rms_dbfs": -24.55,
+    "crest_db": 23.31,
+    "centroid_hz": 7454.0
+  },
+  {
+    "index": 4,
+    "source": "footsteps_grass.wav",
+    "start_s": 9.882,
+    "end_s": 10.271,
+    "impact_offset_s": 0.1,
+    "duration_s": 0.389,
+    "rms_dbfs": -25.44,
+    "crest_db": 26.09,
+    "centroid_hz": 8203.5
+  },
+  {
+    "index": 5,
+    "source": "footsteps_grass.wav",
+    "start_s": 10.43,
+    "end_s": 10.851,
+    "impact_offset_s": 0.126,
+    "duration_s": 0.421,
+    "rms_dbfs": -25.0,
+    "crest_db": 20.47,
+    "centroid_hz": 7915.9
+  },
+  {
+    "index": 6,
+    "source": "footsteps_grass.wav",
+    "start_s": 14.138,
+    "end_s": 14.683,
+    "impact_offset_s": 0.184,
+    "duration_s": 0.545,
+    "rms_dbfs": -25.78,
+    "crest_db": 24.92,
+    "centroid_hz": 7875.6
+  },
+  {
+    "index": 7,
+    "source": "footsteps_grass.wav",
+    "start_s": 15.33,
+    "end_s": 15.791,
+    "impact_offset_s": 0.123,
+    "duration_s": 0.461,
+    "rms_dbfs": -25.89,
+    "crest_db": 15.94,
+    "centroid_hz": 7555.7
+  },
+  {
+    "index": 8,
+    "source": "footsteps_grass.wav",
+    "start_s": 17.554,
+    "end_s": 18.011,
+    "impact_offset_s": 0.1,
+    "duration_s": 0.457,
+    "rms_dbfs": -24.54,
+    "crest_db": 18.38,
+    "centroid_hz": 6795.9
+  },
+  {
+    "index": 9,
+    "source": "footsteps_grass.wav",
+    "start_s": 18.638,
+    "end_s": 19.111,
+    "impact_offset_s": 0.11,
+    "duration_s": 0.473,
+    "rms_dbfs": -17.16,
+    "crest_db": 16.54,
+    "centroid_hz": 5452.9
+  },
+  {
+    "index": 10,
+    "source": "footsteps_grass.wav",
+    "start_s": 19.838,
+    "end_s": 20.131,
+    "impact_offset_s": 0.095,
+    "duration_s": 0.293,
+    "rms_dbfs": -15.43,
+    "crest_db": 13.55,
+    "centroid_hz": 3559.3
+  },
+  {
+    "index": 11,
+    "source": "footsteps_grass.wav",
+    "start_s": 20.386,
+    "end_s": 20.827,
+    "impact_offset_s": 0.078,
+    "duration_s": 0.441,
+    "rms_dbfs": -18.76,
+    "crest_db": 15.9,
+    "centroid_hz": 4731.2
+  },
+  {
+    "index": 12,
+    "source": "footsteps_grass.wav",
+    "start_s": 20.954,
+    "end_s": 21.399,
+    "impact_offset_s": 0.169,
+    "duration_s": 0.445,
+    "rms_dbfs": -24.03,
+    "crest_db": 13.58,
+    "centroid_hz": 6584.2
+  },
+  {
+    "index": 13,
+    "source": "footsteps_grass.wav",
+    "start_s": 25.246,
+    "end_s": 25.667,
+    "impact_offset_s": 0.098,
+    "duration_s": 0.421,
+    "rms_dbfs": -24.94,
+    "crest_db": 24.15,
+    "centroid_hz": 7523.6
+  }
+]
