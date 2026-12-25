@@ -44,6 +44,14 @@
 
 ---
 
+## 22 个 Agent 如何相互制约
+
+核心设计原则：**不靠 Prompt 道德约束，靠代码级三权分立**——将「规划调度权 (`DIRECTOR`)」「分区制作权 (18 专职)」「合帧穿模权 (`ASM`)」「只读审片权 (`CRITIC`)」「全片批渲放行权 (人类操作员)」彻底拆开，并由 Pi `beforeToolCall` 与 `agent_end` 钩子在工具执行前做硬拦截。
+
+![Headless Cinema Studio — 22-Agent 相互制约拓扑图](./docs/images/agent-governance-zh.svg)
+
+---
+
 ## 核心界面一览
 
 <table>
@@ -126,7 +134,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # 编译 packages/harness/dist 与 web/ 前端
-npm run test:harness # 运行 7 组单元测试与集成测试
+npm run test:harness # 运行 10 组单元测试与集成测试
 npm run typecheck    # 全仓 TypeScript 类型检查（harness + server + React UI）
 
 # 启动 hc-host 本地守护服务（http://127.0.0.1:3777）

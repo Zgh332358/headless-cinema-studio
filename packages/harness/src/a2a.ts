@@ -25,6 +25,9 @@ export interface BotWorkflowSource {
   guardrailBlocks: number;
   modelLabel: string;
   lastError: string | null;
+  workingStartedAt?: number | null;
+  liveToolName?: string | null;
+  liveActivity?: string;
   latestEventTitle?: string;
   latestEventTs?: number;
 }
@@ -296,10 +299,8 @@ export function buildWorkflowGraph(
       Boolean(lastDsp && pendingDispatchIds.has(lastDsp.dispatchId));
 
     const currentTask = isWorking
-      ? lastDsp?.task || b.latestEventTitle || "正在执行任务..."
-      : lastDsp
-        ? lastDsp.firstLine
-        : b.latestEventTitle || "";
+      ? b.liveActivity || (b.liveToolName ? `Tool: ${b.liveToolName}` : lastDsp?.task || b.latestEventTitle || "正在执行任务...")
+      : b.liveActivity || (lastDsp ? lastDsp.firstLine : b.latestEventTitle || "");
 
     return {
       id: b.role.id,
@@ -324,6 +325,8 @@ export function buildWorkflowGraph(
       costUsd: b.costUsd,
       guardrailBlocks: b.guardrailBlocks,
       currentTask: currentTask.slice(0, 140),
+      workingStartedAt: isWorking ? (b.workingStartedAt ?? null) : null,
+      liveToolName: isWorking ? (b.liveToolName ?? null) : null,
       lastDispatchId: lastDsp?.dispatchId,
       lastDispatchState: lastDsp ? mapDispatchToA2AState(lastDsp) : undefined,
       lastDispatchAttempts: lastDsp?.attempts,
@@ -381,12 +384,70 @@ export function buildWorkflowGraph(
       return { label, ready };
     });
 
+    const totalFrames = Math.max(1, project?.render.totalFrames || 1);
+    const exrRatio = Math.min(1, (project?.render.exrCount || 0) / totalFrames);
+    const devRatio = Math.min(1, (project?.render.developedCount || 0) / totalFrames);
+
+    let progressPct = 0;
+    if (wm.wave === 0) {
+      progressPct = done ? 100 : workingCount > 0 ? 50 : 0;
+    } else if (wm.wave === 5) {
+      if (project?.phase.finalVideoReady) {
+        progressPct = 100;
+      } else {
+        const w5Score =
+          (project?.render.approved ? 15 : 0) +
+          (project?.render.frozenScene ? 15 : 0) +
+          Math.round(exrRatio * 35) +
+          Math.round(devRatio * 25);
+        progressPct = Math.min(99, w5Score);
+      }
+    } else if (done) {
+      progressPct = 100;
+    } else {
+      const denom = Math.max(1, passable.length || wNodes.length);
+      const effectiveDone = passedCount + workingCount * 0.35;
+      progressPct = Math.min(99, Math.round((effectiveDone / denom) * 100));
+    }
+
+    const workingNames = wNodes.filter((n) => n.status === "working").map((n) => n.name);
+    let activeStepLabel = "";
+    if (workingNames.length > 0) {
+      activeStepLabel = `执行中：${workingNames.slice(0, 3).join("、")}${workingNames.length > 3 ? ` 等 ${workingNames.length} 个` : ""}`;
+    } else if (blockedCount > 0) {
+      activeStepLabel = `${blockedCount} 项待修复 / 阻塞`;
+    } else if (wm.wave === 5) {
+      if (project?.phase.finalVideoReady) {
+        activeStepLabel = `成片已交付（${project.render.videos.length} 个 MP4）`;
+      } else if (project?.render.exrCount) {
+        activeStepLabel = `EXR ${Math.round(exrRatio * 100)}% · 洗片 ${Math.round(devRatio * 100)}%`;
+      } else if (project?.render.frozenScene) {
+        activeStepLabel = `快照已冻结（${project.render.frozenScene}），待批渲`;
+      } else if (project?.render.approved) {
+        activeStepLabel = "已人工放行，待冻结快照与批渲";
+      } else {
+        activeStepLabel = "待人工写入 render/APPROVED 放行";
+      }
+    } else if (done) {
+      const total = passable.length || wNodes.length;
+      activeStepLabel =
+        passedCount >= total
+          ? `本阶段门禁全部通过（${passedCount}/${total}）`
+          : `核心产物已就绪（${passedCount}/${total} 项门禁通过）`;
+    } else if (passedCount > 0) {
+      activeStepLabel = `已通过 ${passedCount}/${passable.length || wNodes.length} 项门禁`;
+    } else {
+      activeStepLabel = wm.subtitle;
+    }
+
     return {
       wave: wm.wave,
       code: wm.code,
       label: wm.label,
       subtitle: wm.subtitle,
       status,
+      progressPct,
+      activeStepLabel,
       nodeIds: wNodes.map((n) => n.id),
       workingCount,
       blockedCount,
@@ -395,6 +456,15 @@ export function buildWorkflowGraph(
       artifacts: artifactChecks,
     };
   });
+
+  // Weighted overall production progress across W0..W5
+  const WAVE_WEIGHTS = [8, 12, 28, 22, 12, 18];
+  const overallProgressPct = Math.min(
+    100,
+    Math.round(
+      waves.reduce((acc, w, i) => acc + (w.progressPct * (WAVE_WEIGHTS[i] ?? 15)) / 100, 0),
+    ),
+  );
 
   // Determine the single primary active wave right now
   const activeWorking = nodes.filter((n) => n.status === "working");
@@ -461,6 +531,7 @@ export function buildWorkflowGraph(
     preset,
     updatedAt: Date.now(),
     summary: {
+      overallProgressPct,
       currentWave,
       currentWaveCode: currentWaveObj.code,
       currentWaveLabel: currentWaveObj.label,
@@ -469,6 +540,8 @@ export function buildWorkflowGraph(
         name: n.name,
         wave: n.wave,
         task: n.currentTask,
+        workingStartedAt: n.workingStartedAt ?? null,
+        liveToolName: n.liveToolName ?? null,
       })),
       blockedBots,
       passedGates,

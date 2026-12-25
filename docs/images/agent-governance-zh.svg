@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 624" width="1100" height="624" role="img" aria-label="Headless Cinema Studio 22-Agent 相互制约架构图">
+  <defs>
+    <style>
+      .t { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+    <marker id="arr-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa" />
+    </marker>
+    <marker id="arr-block" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d66560" />
+    </marker>
+    <marker id="arr-lock" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d89b60" />
+    </marker>
+  </defs>
+
+  <!-- Outer Obsidian Canvas -->
+  <rect x="0" y="0" width="1100" height="624" rx="14" fill="#0d0c0c" stroke="#262321" stroke-width="1.5" />
+
+  <!-- Dedicated Top Header Band (Zero Overlap with Graph) -->
+  <g class="t" font-size="12">
+    <text x="24" y="30" fill="#f5f3ef" font-weight="700" font-size="14.5">Headless Cinema Studio · 22-Agent 相互制约拓扑图</text>
+    <text x="24" y="49" fill="#8a867f" font-size="12">代码级三权分立 · W0–W5 波次门控 · 路径 / 队列 / 完工 / 对抗审片 / 预算五重硬制衡</text>
+
+    <line x1="654" y1="36" x2="676" y2="36" stroke="#60a5fa" stroke-width="2" />
+    <text x="682" y="40" fill="#9c9891" font-size="11.5">正向派活 / 产物流向</text>
+
+    <line x1="806" y1="36" x2="828" y2="36" stroke="#d66560" stroke-width="2" stroke-dasharray="5 3" />
+    <text x="834" y="40" fill="#9c9891" font-size="11.5">硬拦截 / 审片打回</text>
+
+    <line x1="948" y1="36" x2="970" y2="36" stroke="#d89b60" stroke-width="2" stroke-dasharray="3 3" />
+    <text x="976" y="40" fill="#9c9891" font-size="11.5">代码围栏 / 人工锁</text>
+  </g>
+  <line x1="18" y1="62" x2="1082" y2="62" stroke="#22201e" stroke-width="1" />
+
+  <!-- Background Wave Lanes -->
+  <rect x="18" y="156" width="184" height="308" rx="10" fill="#131211" stroke="#282523" stroke-dasharray="4 4" />
+  <text x="30" y="178" class="t" font-size="12" font-weight="600" fill="#8a867f">W0–W1 叙事与定标</text>
+
+  <rect x="220" y="156" width="368" height="308" rx="10" fill="#131211" stroke="#282523" stroke-dasharray="4 4" />
+  <text x="232" y="178" class="t" font-size="12" font-weight="600" fill="#8a867f">W2–W3 领地隔离并行制作（18 专职）</text>
+
+  <rect x="606" y="156" width="246" height="308" rx="10" fill="#131211" stroke="#282523" stroke-dasharray="4 4" />
+  <text x="618" y="178" class="t" font-size="12" font-weight="600" fill="#8a867f">W4 独立合帧与对抗审片</text>
+
+  <rect x="870" y="156" width="212" height="308" rx="10" fill="#131211" stroke="#282523" stroke-dasharray="4 4" />
+  <text x="882" y="178" class="t" font-size="12" font-weight="600" fill="#8a867f">W5 冻结与成片交付</text>
+
+  <!-- Connectors -->
+  <path d="M 110 264 L 110 302" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <text x="118" y="287" class="m" font-size="11" fill="#8a867f">SCREENPLAY</text>
+
+  <path d="M 190 332 C 212 332, 210 230, 232 230" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <path d="M 190 352 L 232 320" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <path d="M 190 372 C 212 372, 210 410, 232 410" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+
+  <path d="M 576 230 C 598 230, 598 244, 618 244" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <path d="M 576 320 C 598 320, 598 262, 618 262" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <path d="M 576 410 C 600 410, 600 280, 618 280" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+
+  <path d="M 729 306 L 729 350" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+  <text x="738" y="332" class="t" font-size="11.5" fill="#9c9891">合帧样片 + BVH报告</text>
+
+  <path d="M 840 260 L 882 292" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arr-flow)" />
+
+  <!-- CRITIC -> DIRECTOR Rework Loop -->
+  <path d="M 618 432 C 510 498, 224 498, 118 422" stroke="#d66560" stroke-width="2.2" stroke-dasharray="6 4" fill="none" marker-end="url(#arr-block)" />
+  <rect x="330" y="476" width="224" height="24" rx="6" fill="#171212" stroke="#d66560" stroke-opacity="0.7" />
+  <text x="442" y="492" text-anchor="middle" class="t" font-size="12" font-weight="600" fill="#ee908b">审片打分不达标 → 经导演定向打回</text>
+
+  <!-- HUMAN -> DIRECTOR & DELIVERY -->
+  <path d="M 350 104 C 216 104, 154 128, 150 302" stroke="#d89b60" stroke-width="1.8" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+  <path d="M 750 104 C 910 104, 976 140, 976 250" stroke="#d89b60" stroke-width="2.2" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+  <rect x="816" y="120" width="168" height="22" rx="5" fill="#171411" stroke="#d89b60" stroke-opacity="0.65" />
+  <text x="900" y="135" text-anchor="middle" class="t" font-size="11.5" font-weight="600" fill="#f0d0a8">render/APPROVED 签字锁</text>
+
+  <!-- HARNESS -> ALL (offset W2-W3 arrow cleanly left of rework pill) -->
+  <path d="M 150 522 L 122 422" stroke="#d89b60" stroke-width="1.8" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+  <path d="M 276 522 L 276 450" stroke="#d89b60" stroke-width="1.8" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+  <path d="M 729 522 L 729 450" stroke="#d89b60" stroke-width="1.8" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+  <path d="M 962 522 L 976 388" stroke="#d89b60" stroke-width="1.8" stroke-dasharray="3 3" fill="none" marker-end="url(#arr-lock)" />
+
+  <!-- TOP: HUMAN OPERATOR -->
+  <rect x="350" y="76" width="400" height="54" rx="10" fill="#171513" stroke="#d89b60" stroke-width="2" />
+  <text x="550" y="98" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#f5f3ef">人类操作员（终极主权 · Human-in-the-Loop）</text>
+  <text x="550" y="117" text-anchor="middle" class="t" font-size="11.5" fill="#b8b4ad">批渲签字 render/APPROVED · 急停 render/STOP · 预算上限</text>
+
+  <!-- W0: WRITER -->
+  <rect x="30" y="194" width="160" height="70" rx="8" fill="#0d0c0c" stroke="#d89b60" stroke-width="1.8" />
+  <text x="110" y="216" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">WRITER 编剧</text>
+  <text x="110" y="235" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">仅写 script/（禁写3D）</text>
+  <text x="110" y="253" text-anchor="middle" class="m" font-size="11" fill="#d89b60">门禁: script_gate</text>
+
+  <!-- W1: DIRECTOR -->
+  <rect x="30" y="302" width="160" height="120" rx="8" fill="#0d0c0c" stroke="#60a5fa" stroke-width="2.2" />
+  <text x="110" y="325" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#f5f3ef">DIRECTOR 总控导演</text>
+  <text x="110" y="345" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">锁定 CONTRACT.md</text>
+  <text x="110" y="363" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">A2A 并行派活 + 返工</text>
+  <text x="110" y="384" text-anchor="middle" class="t" font-size="11.5" font-weight="600" fill="#ee908b">熔断: 单次 ≤ 20 派活</text>
+  <text x="110" y="404" text-anchor="middle" class="t" font-size="11.5" fill="#d89b60">零提权（不授子权限）</text>
+
+  <!-- W2-W3: HOUSE -->
+  <rect x="232" y="194" width="344" height="74" rx="8" fill="#0d0c0c" stroke="#60a5fa" stroke-width="1.8" />
+  <text x="404" y="216" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">建筑与室内组（6 专职角色）</text>
+  <text x="404" y="235" text-anchor="middle" class="m" font-size="11" fill="#9c9891">SHELL · EXTERIOR · DOOR · LIVING · KITCHEN · PROPS</text>
+  <text x="404" y="254" text-anchor="middle" class="t" font-size="11.5" fill="#77c991">各自领地写白名单隔离 · 必过 0 FAIL 体检</text>
+
+  <!-- W2-W3: GARDEN -->
+  <rect x="232" y="284" width="344" height="74" rx="8" fill="#0d0c0c" stroke="#63b97f" stroke-width="1.8" />
+  <text x="404" y="306" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">花园与生态组（6 专职角色）</text>
+  <text x="404" y="325" text-anchor="middle" class="m" font-size="11" fill="#9c9891">LAWN · YARD · HORIZON · TREES · PLANTS · LIFE</text>
+  <text x="404" y="344" text-anchor="middle" class="t" font-size="11.5" fill="#77c991">禁止跨区覆盖他人 .blend · 强制走 tools/q.py</text>
+
+  <!-- W1-W3: AV -->
+  <rect x="232" y="374" width="344" height="76" rx="8" fill="#0d0c0c" stroke="#a78bfa" stroke-width="1.8" />
+  <text x="404" y="396" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">声光 / 相机 / 人物组（6 专职角色）</text>
+  <text x="404" y="415" text-anchor="middle" class="m" font-size="11" fill="#9c9891">LIGHT · CAMERA · BODY · BODYANIM · VISION · SOUND</text>
+  <text x="404" y="435" text-anchor="middle" class="t" font-size="11.5" fill="#ee908b">SOUND 禁 np.sin 伪造合成 · 必出 STFT 频谱图</text>
+
+  <!-- W4: ASM -->
+  <rect x="618" y="206" width="222" height="100" rx="8" fill="#0d0c0c" stroke="#d89b60" stroke-width="2" />
+  <text x="729" y="230" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">ASM 总装与样片技师</text>
+  <text x="729" y="250" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">合帧全部 publish/*.blend</text>
+  <text x="729" y="269" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">零 GPU 跑 core/clash.py 穿模</text>
+  <text x="729" y="290" text-anchor="middle" class="t" font-size="11.5" fill="#f0d0a8">制约全部建模组不穿帮/浮空</text>
+
+  <!-- W4: CRITIC -->
+  <rect x="618" y="350" width="222" height="100" rx="8" fill="#0d0c0c" stroke="#d66560" stroke-width="2.2" />
+  <text x="729" y="374" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#f5f3ef">CRITIC 对抗审片官</text>
+  <text x="729" y="394" text-anchor="middle" class="t" font-size="11.5" font-weight="600" fill="#ee908b">场景严格只读 · 禁跑 build.py</text>
+  <text x="729" y="413" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">真照对标 1–10 量化打分</text>
+  <text x="729" y="434" text-anchor="middle" class="t" font-size="11.5" fill="#ee908b">写 SCOREBOARD 触发定向返工</text>
+
+  <!-- W5: DELIVERY -->
+  <rect x="882" y="250" width="188" height="138" rx="8" fill="#0d0c0c" stroke="#63b97f" stroke-width="2" />
+  <text x="976" y="274" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#eceae6">W5 冻结与成片交付</text>
+  <text x="976" y="296" text-anchor="middle" class="m" font-size="11" fill="#9c9891">1. render/APPROVED</text>
+  <text x="976" y="316" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">2. 冻结不可变场景快照</text>
+  <text x="976" y="336" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">3. 全片半浮点 EXR 批渲</text>
+  <text x="976" y="356" text-anchor="middle" class="t" font-size="11.5" fill="#9c9891">4. 光学洗片 → BT.709 MP4</text>
+  <text x="976" y="376" text-anchor="middle" class="t" font-size="11.5" fill="#77c991">仅 DIRECTOR / ASM 可跑</text>
+
+  <!-- BOTTOM: HARNESS -->
+  <rect x="18" y="522" width="1064" height="84" rx="10" fill="#151312" stroke="#d89b60" stroke-width="2" />
+  <text x="550" y="546" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#f5f3ef">
+    代码级硬制衡底座（@headless-cinema/harness · Pi beforeToolCall &amp; agent_end 钩子强拦截）
+  </text>
+  <text x="550" y="569" text-anchor="middle" class="t" font-size="12" fill="#b8b4ad">
+    [Hook 1 写路径白名单]  ·  [Hook 2 命令围栏: 强制 q.py + 禁杀进程 + 禁伪音频]  ·  [Hook 3 磁盘完工门禁: 0 FAIL / 频谱 / 审片表]
+  </text>
+  <text x="550" y="591" text-anchor="middle" class="t" font-size="12" fill="#e4b584">
+    [Hook 4 零提权派活 + 单回合 ≤ 20 次派活熔断 + ≤ 3 轮自动打回返工]   ·   [Hook 5 每角色独立美元预算熔断]
+  </text>
+</svg>

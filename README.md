@@ -44,6 +44,14 @@ Generating a coherent, photorealistic 3D short film with LLM agents fails quickl
 
 ---
 
+## How 22 Agents Keep Each Other in Check
+
+Instead of trusting polite prompt rules, Headless Cinema Studio enforces **separation of powers in code** — splitting Planning (`DIRECTOR`), Isolated Scene Building (18 specialists), Cross-Zone Clash Assembly (`ASM`), Strictly Read-Only Review (`CRITIC`), and Final Batch Sign-Off (`Human Operator`), all gated by Pi's `beforeToolCall` & `agent_end` hooks.
+
+![Headless Cinema Studio — 22-Agent Checks and Balances Topology](./docs/images/agent-governance-en.svg)
+
+---
+
 ## Feature Highlights
 
 <table>
@@ -126,7 +134,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # Build packages/harness/dist and web/ UI
-npm run test:harness # Run 7 unit & integration test suites
+npm run test:harness # Run 10 unit & integration test suites
 npm run typecheck    # Typecheck harness, server, and React UI
 
 # Start hc-host loopback server (http://127.0.0.1:3777)

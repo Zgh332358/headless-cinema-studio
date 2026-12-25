@@ -47,6 +47,7 @@ interface StageCanvasPaneProps {
   pipelineCatalog: PipelineTaskCatalogItem[];
   onSelectBot: (botId: string) => void;
   onConfigureBot: (botId: string) => void;
+  onAbortBot: (botId: string) => Promise<void>;
   onSwitchPreset: (preset: CrewPresetId) => Promise<void>;
   onSelectStageTab: (tab: string) => void;
   onRefreshState: () => Promise<void>;
@@ -383,6 +384,7 @@ export function StageCanvasPane({
   pipelineCatalog,
   onSelectBot,
   onConfigureBot,
+  onAbortBot,
   onSwitchPreset,
   onSelectStageTab,
   onRefreshState,
@@ -450,6 +452,7 @@ export function StageCanvasPane({
             activeBotId={activeBotId}
             onSelectBot={onSelectBot}
             onConfigureBot={onConfigureBot}
+            onAbortBot={onAbortBot}
             onSwitchPreset={onSwitchPreset}
             onSelectStageTab={onSelectStageTab}
             onRefreshState={onRefreshState}

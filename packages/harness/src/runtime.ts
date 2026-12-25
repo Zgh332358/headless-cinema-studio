@@ -81,6 +81,11 @@ export interface BotRuntimeState {
   activeBranchId: string;
   branches: Map<string, BotBranch>;
   agent: Agent | null;
+  pendingAgentRebuild: boolean;
+  emptyTurnRecoveries: number;
+  workingStartedAt: number | null;
+  liveToolName: string | null;
+  liveActivity: string;
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
@@ -307,6 +312,8 @@ function buildPiModel(cfg: ProviderConfig): Model<any> {
   const seed = CURATED_PROVIDER_MAP.get(cfg.provider);
   const api = cfg.api || seed?.api || "openai-completions";
   const baseUrl = customBaseUrl || getDefaultBaseUrl(cfg.provider) || "https://api.stepfun.com/v1";
+  const isReasoningModel = /step-5|step-r|reasoner|deepseek-r1|thinking|qwq|\bo[134](?:-|$)/i.test(cfg.modelId);
+  const isStepFun = cfg.provider === "stepfun" || baseUrl.includes("api.stepfun.com");
 
   return {
     id: cfg.modelId,
@@ -317,8 +324,19 @@ function buildPiModel(cfg: ProviderConfig): Model<any> {
     reasoning: false,
     input: ["text", "image"],
     cost: { input: 0.5, output: 1.5, cacheRead: 0.1, cacheWrite: 0.5 },
-    contextWindow: 128000,
-    maxTokens: 8192,
+    contextWindow: isStepFun && /step-5/i.test(cfg.modelId) ? 500000 : 128000,
+    maxTokens: isReasoningModel ? 16384 : 8192,
+    ...(isStepFun
+      ? {
+          compat: {
+            supportsStore: false,
+            supportsDeveloperRole: false,
+            supportsReasoningEffort: false,
+            maxTokensField: "max_tokens" as const,
+            supportsStrictMode: false,
+          },
+        }
+      : {}),
   };
 }
 
@@ -414,8 +432,137 @@ async function loadImageForModel(
   return { data: rawB64, mimeType: origMime, compressed: false, origKb, outKb: origKb };
 }
 
+const MAX_LLM_HISTORY_MESSAGES = 84;
+const MAX_LLM_HISTORY_CHARS = 140_000;
+const RECENT_FULL_TAIL_MESSAGES = 14;
+const RECENT_THINKING_KEEP_MESSAGES = 6;
+const OLD_TOOL_RESULT_MAX_CHARS = 1200;
+const LEAKED_XML_TOOL_RE = /<tool_call\b|<\/tool_call|<function\s*=|<invoke\b/i;
+
+function stripLeakedXmlToolTags(raw: string): string {
+  return raw
+    .replace(/<tool_call[^>]*>[\s\S]*?(?:<\/tool_call[^>]*>|$)/gi, "")
+    .replace(/<function\s*=[^>]*>[\s\S]*?(?:<\/function>|$)/gi, "")
+    .trim();
+}
+
+/**
+ * Non-destructive LLM context window hygiene applied right before each provider call via Pi's
+ * `transformContext` hook. Full transcripts stay intact in SQLite & `/fork` branches, while:
+ *  1. Dead aborted / thinking-only empty assistant turns (without toolCalls) are stripped;
+ *  2. Stale thinking chains & oversized historical toolResult logs are folded;
+ *  3. Ultra-long threads (e.g. 900+ messages / 600K tokens) slide cleanly on a `user` turn
+ *     boundary so toolCall/toolResult pairs never orphan and reasoning models stay sharp.
+ */
+export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+
+  const cleaned: AgentMessage[] = [];
+  for (const raw of messages) {
+    const m = raw as any;
+    if (m?.role === "assistant") {
+      const blocks = Array.isArray(m.content) ? m.content : [];
+      const hasToolCall = blocks.some((b: any) => b?.type === "toolCall");
+      const hasText = blocks.some((b: any) => b?.type === "text" && String(b.text || "").trim().length > 0);
+      if (!hasToolCall && (m.stopReason === "aborted" || !hasText)) {
+        continue;
+      }
+    }
+    cleaned.push(raw);
+  }
+
+  const totalLen = cleaned.length;
+  const slimmed: AgentMessage[] = cleaned.map((raw, idx) => {
+    const distFromEnd = totalLen - 1 - idx;
+    const m = raw as any;
+
+    if (m?.role === "assistant" && Array.isArray(m.content) && distFromEnd >= RECENT_THINKING_KEEP_MESSAGES) {
+      const withoutThinking = m.content.filter((b: any) => b?.type !== "thinking");
+      if (withoutThinking.length !== m.content.length && withoutThinking.length > 0) {
+        return { ...m, content: withoutThinking };
+      }
+    }
+
+    if (m?.role === "toolResult" && Array.isArray(m.content) && distFromEnd >= RECENT_FULL_TAIL_MESSAGES) {
+      let changed = false;
+      const nextContent = m.content.map((b: any) => {
+        if (b?.type === "text" && typeof b.text === "string" && b.text.length > OLD_TOOL_RESULT_MAX_CHARS) {
+          changed = true;
+          const head = b.text.slice(0, 600);
+          const tail = b.text.slice(-360);
+          return {
+            ...b,
+            text: `${head}\n\n[...历史工具输出共 ${b.text.length} 字符，已自动折叠以保持上下文精炼...]\n\n${tail}`,
+          };
+        }
+        return b;
+      });
+      if (changed) {
+        return { ...m, content: nextContent };
+      }
+    }
+
+    return raw;
+  });
+
+  const estimateChars = (msg: AgentMessage): number => {
+    const m = msg as any;
+    if (typeof m?.content === "string") return m.content.length;
+    if (!Array.isArray(m?.content)) return 64;
+    let n = 0;
+    for (const b of m.content) {
+      if (typeof b?.text === "string") n += b.text.length;
+      else if (typeof b?.thinking === "string") n += b.thinking.length;
+      else if (b?.type === "toolCall") n += JSON.stringify(b.arguments || {}).length + 40;
+      else if (b?.type === "image") n += 2000;
+    }
+    return n;
+  };
+
+  const totalChars = slimmed.reduce((acc, m) => acc + estimateChars(m), 0);
+  if (slimmed.length <= MAX_LLM_HISTORY_MESSAGES && totalChars <= MAX_LLM_HISTORY_CHARS) {
+    return slimmed;
+  }
+
+  let accChars = 0;
+  let cutIndex = Math.max(0, slimmed.length - 10);
+  const minSafeIndex = Math.max(0, slimmed.length - MAX_LLM_HISTORY_MESSAGES);
+  for (let i = slimmed.length - 1; i >= minSafeIndex; i--) {
+    const c = estimateChars(slimmed[i]);
+    if (accChars + c > MAX_LLM_HISTORY_CHARS && i <= slimmed.length - 10) {
+      break;
+    }
+    accChars += c;
+    if ((slimmed[i] as any)?.role === "user") {
+      cutIndex = i;
+    }
+  }
+
+  while (cutIndex < slimmed.length - 1 && (slimmed[cutIndex] as any)?.role !== "user") {
+    cutIndex += 1;
+  }
+  if (cutIndex <= 0) return slimmed;
+
+  const recentSlice = slimmed.slice(cutIndex);
+  const firstMsg = recentSlice[0] as any;
+  const noteText =
+    `[上下文滑动窗口] 已自动折叠更早的 ${cutIndex} 条历史记录以防上下文过载；完整对话与项目文件均保留在本地磁盘，按需读取即可。\n\n`;
+
+  if (firstMsg?.role === "user") {
+    const clonedFirst =
+      typeof firstMsg.content === "string"
+        ? { ...firstMsg, content: `${noteText}${firstMsg.content}` }
+        : Array.isArray(firstMsg.content)
+          ? { ...firstMsg, content: [{ type: "text", text: noteText }, ...firstMsg.content] }
+          : firstMsg;
+    return [clonedFirst, ...recentSlice.slice(1)];
+  }
+  return recentSlice;
+}
+
 function extractLastAssistantText(messages: AgentMessage[], fromIndex: number): string {
   const chunks: string[] = [];
+  const thinkingFallbacks: string[] = [];
   for (let i = Math.max(0, fromIndex); i < messages.length; i++) {
     const msg = messages[i] as any;
     if (msg?.role === "assistant" && Array.isArray(msg.content)) {
@@ -424,10 +571,25 @@ function extractLastAssistantText(messages: AgentMessage[], fromIndex: number): 
         .map((c: any) => c.text)
         .join("\n")
         .trim();
-      if (text) chunks.push(text);
+      if (text) {
+        chunks.push(text);
+      } else {
+        const thinking = stripLeakedXmlToolTags(
+          msg.content
+            .filter((c: any) => c.type === "thinking" && typeof c.thinking === "string")
+            .map((c: any) => c.thinking)
+            .join("\n")
+            .trim(),
+        );
+        if (thinking) thinkingFallbacks.push(thinking);
+      }
     }
   }
-  return chunks.join("\n\n").trim();
+  if (chunks.length > 0) return chunks.join("\n\n").trim();
+  if (thinkingFallbacks.length > 0) {
+    return `[模型思考链摘要]\n${thinkingFallbacks[thinkingFallbacks.length - 1]}`;
+  }
+  return "";
 }
 
 export class CinemaHarnessRuntime {
@@ -453,6 +615,7 @@ export class CinemaHarnessRuntime {
   private listeners = new Set<SseListener>();
   private dispatches = new Map<string, DispatchRecord>();
   private pendingDispatches = new Map<string, Promise<DispatchRunResult>>();
+  private activeDispatchIds = new Set<string>();
   private directorDispatchCount = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -663,11 +826,36 @@ export class CinemaHarnessRuntime {
     return provInfo;
   }
 
+  /**
+   * Defer Pi Agent teardown when the bot is actively mid-turn / mid-tool-call.
+   * Nulling `bot.agent` while `agent.prompt()` is still running causes `agent.subscribe()`
+   * (`if (bot.agent !== agent) return`) to drop tool_end, assistant reply, and agent_end,
+   * leaving the bot permanently stuck in `status = "working"`.
+   */
+  private scheduleAgentRebuild(bot: BotRuntimeState): void {
+    if (bot.status === "working" || bot.agent?.state.isStreaming) {
+      bot.pendingAgentRebuild = true;
+      return;
+    }
+    bot.agent = null;
+    bot.pendingAgentRebuild = false;
+  }
+
+  private finalizeWorkingState(bot: BotRuntimeState): void {
+    bot.workingStartedAt = null;
+    bot.liveToolName = null;
+    bot.emptyTurnRecoveries = 0;
+    if (bot.pendingAgentRebuild) {
+      bot.agent = null;
+      bot.pendingAgentRebuild = false;
+    }
+  }
+
   private refreshBotsForProvider(providerId: string): void {
     const target = providerId.trim();
     for (const bot of this.bots.values()) {
       if (bot.providerConfig.provider === target) {
-        bot.agent = null;
+        this.scheduleAgentRebuild(bot);
         if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
           bot.status = "idle";
           bot.lastError = null;
@@ -706,6 +894,11 @@ export class CinemaHarnessRuntime {
       activeBranchId: "main",
       branches: new Map([["main", mainBranch]]),
       agent: null,
+      pendingAgentRebuild: false,
+      emptyTurnRecoveries: 0,
+      workingStartedAt: null,
+      liveToolName: null,
+      liveActivity: "",
       costUsd: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -773,6 +966,7 @@ export class CinemaHarnessRuntime {
     this.watcher.close();
     this.dispatches.clear();
     this.pendingDispatches.clear();
+    this.activeDispatchIds.clear();
 
     if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
 
@@ -881,6 +1075,11 @@ export class CinemaHarnessRuntime {
         activeBranchId,
         branches,
         agent: null,
+        pendingAgentRebuild: false,
+        emptyTurnRecoveries: 0,
+        workingStartedAt: null,
+        liveToolName: null,
+        liveActivity: "",
         costUsd: snap.costUsd || 0,
         inputTokens: snap.inputTokens || 0,
         outputTokens: snap.outputTokens || 0,
@@ -1045,7 +1244,7 @@ export class CinemaHarnessRuntime {
             ...(prevDedicated ? { apiKey: prevDedicated } : {}),
           };
           bot.hasCustomModel = false;
-          bot.agent = null;
+          this.scheduleAgentRebuild(bot);
           this.savedBotEndpoints.set(bot.role.id.toUpperCase(), stripApiKey(bot.providerConfig));
         }
       }
@@ -1066,7 +1265,7 @@ export class CinemaHarnessRuntime {
       const def = bot.role.modelTier === "high" ? this.globalConfig.high : this.globalConfig.fast;
       bot.providerConfig = { ...stripApiKey(def) };
       bot.hasCustomModel = false;
-      bot.agent = null;
+      this.scheduleAgentRebuild(bot);
       if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
         bot.status = "idle";
         bot.lastError = null;
@@ -1175,7 +1374,7 @@ export class CinemaHarnessRuntime {
         if (!bot || !cleanKey) continue;
         if (!bot.providerConfig.apiKey) {
           bot.providerConfig.apiKey = cleanKey;
-          bot.agent = null;
+          this.scheduleAgentRebuild(bot);
           if (bot.status === "needs_input") {
             bot.status = "idle";
             bot.lastError = null;
@@ -1485,7 +1684,7 @@ export class CinemaHarnessRuntime {
       bot.extraSystemPrompt = patch.extraSystemPrompt;
     }
 
-    bot.agent = null;
+    this.scheduleAgentRebuild(bot);
     const keyInfo = this.resolveBotKeyInfo(bot);
     if (bot.status === "needs_input" && keyInfo.apiKey) {
       bot.status = "idle";
@@ -1496,8 +1695,9 @@ export class CinemaHarnessRuntime {
       kind: "system",
       title: `已保存「${bot.role.name}」独立模型接入与配置`,
       body:
-        `模型：${bot.providerConfig.provider}/${bot.providerConfig.modelId}（${bot.providerConfig.baseUrl || "内置默认地址"}）｜密钥：${keyInfo.apiKey ? "就绪" : "未配置"}｜思考深度：${bot.thinkingLevel}\n` +
-        `预算上限：$${bot.role.budgetUsd.toFixed(2)} ｜ 门禁：${bot.role.requiredGate} ｜ 负责区域：${bot.role.areas.length ? bot.role.areas.join("、") : "无"}\n` +
+        `模型：${bot.providerConfig.provider}/${bot.providerConfig.modelId}（${bot.providerConfig.baseUrl || "内置默认地址"}）｜密钥：${keyInfo.apiKey ? "就绪" : "未配置"}｜思考深度：${bot.thinkingLevel}` +
+        (bot.pendingAgentRebuild ? "（当前任务执行中，新配置将在本轮完成后自动生效）" : "") +
+        `\n预算上限：$${bot.role.budgetUsd.toFixed(2)} ｜ 门禁：${bot.role.requiredGate} ｜ 负责区域：${bot.role.areas.length ? bot.role.areas.join("、") : "无"}\n` +
         `写路径白名单（${bot.role.allowedWritePrefixes.length} 项）：${bot.role.allowedWritePrefixes.join("、")}` +
         (bot.extraSystemPrompt.trim() ? `\n附加约束提示词：已启用（${bot.extraSystemPrompt.trim().length} 字）` : ""),
     });
@@ -1519,7 +1719,7 @@ export class CinemaHarnessRuntime {
     bot.providerConfig = { ...stripApiKey(tierDefault) };
     bot.thinkingLevel = def.modelTier === "high" ? "medium" : "low";
     bot.extraSystemPrompt = "";
-    bot.agent = null;
+    this.scheduleAgentRebuild(bot);
     this.savedBotEndpoints.delete(bot.role.id.toUpperCase());
     if (bot.status === "needs_input" && this.resolveBotKeyInfo(bot).apiKey) {
       bot.status = "idle";
@@ -1607,6 +1807,9 @@ export class CinemaHarnessRuntime {
         guardrailBlocks: b.guardrailBlocks,
         modelLabel: `${b.providerConfig.provider}/${b.providerConfig.modelId}`,
         lastError: b.lastError,
+        workingStartedAt: b.workingStartedAt,
+        liveToolName: b.liveToolName,
+        liveActivity: b.liveActivity,
         latestEventTitle: lastEv?.title,
         latestEventTs: lastEv?.ts,
       };
@@ -1627,7 +1830,7 @@ export class CinemaHarnessRuntime {
       project,
       this.buildWorkflowSources(),
       this.listDispatches(50),
-      new Set(this.pendingDispatches.keys()),
+      new Set(this.activeDispatchIds),
       this.activePreset,
     );
   }
@@ -1860,12 +2063,16 @@ export class CinemaHarnessRuntime {
         let runRes: SubBotExecutionResult;
         if (this.subBotExecutor) {
           targetBot.status = "working";
+          targetBot.workingStartedAt = Date.now();
+          targetBot.liveToolName = null;
+          targetBot.liveActivity = taskText.slice(0, 100);
           this.pushEvent(targetBot, { kind: "user", title: `总控派活 (${dispatchId} · 第 ${attempts} 轮)`, body: currentPrompt });
           runRes = await this.subBotExecutor(targetBot.role.id, currentPrompt);
           if (runRes.output) {
             this.pushEvent(targetBot, { kind: "assistant", title: targetBot.role.name, body: runRes.output });
           }
           targetBot.status = runRes.ok ? "done" : "error";
+          this.finalizeWorkingState(targetBot);
         } else {
           const waited = await this.runSubBotTurn(targetBot, currentPrompt, `总控派活 (${dispatchId} · 第 ${attempts} 轮)`);
           runRes = { ok: waited.ok, output: waited.text, error: waited.error };
@@ -2011,8 +2218,11 @@ export class CinemaHarnessRuntime {
           },
         });
       }
+      this.activeDispatchIds.add(dispatchId);
       const p = executeLoop().finally(() => {
-        // keep in pendingDispatches until waited or cleaned up; mark settled via promise itself
+        this.activeDispatchIds.delete(dispatchId);
+        // keep promise in pendingDispatches until waited, but clear activeDispatchIds immediately so settled bots never show as working
+        this.emit("state_dirty", { source: "a2a_dispatch_settled", dispatchId, botId: targetBot.role.id });
       });
       this.pendingDispatches.set(dispatchId, p);
       return {
@@ -2025,8 +2235,13 @@ export class CinemaHarnessRuntime {
       };
     }
 
-    const result = await executeLoop();
-    return { ok: true, async: false, result };
+    this.activeDispatchIds.add(dispatchId);
+    try {
+      const result = await executeLoop();
+      return { ok: true, async: false, result };
+    } finally {
+      this.activeDispatchIds.delete(dispatchId);
+    }
   }
 
   public async waitBots(dispatchIds?: string[]): Promise<DispatchRunResult[]> {
@@ -2398,6 +2613,7 @@ export class CinemaHarnessRuntime {
         tools: this.buildToolsForBot(bot),
         messages: branch.messages,
       },
+      transformContext: async (msgs) => compactMessagesForLlm(msgs),
       getApiKey: (provider) => this.resolveBotKeyInfo(bot, provider).apiKey,
       toolExecution: "sequential",
       beforeToolCall: async ({ toolCall, args }) => {
@@ -2428,12 +2644,32 @@ export class CinemaHarnessRuntime {
     agent.subscribe((event: AgentEvent) => {
       if (bot.agent !== agent) return;
       if (event.type === "tool_execution_start") {
+        bot.liveToolName = event.toolName;
+        const a = (event.args || {}) as Record<string, any>;
+        if (event.toolName === "bash" && a.command) {
+          bot.liveActivity = `运行命令: ${String(a.command).replace(/\s+/g, " ").slice(0, 90)}`;
+        } else if ((event.toolName === "read" || event.toolName === "write" || event.toolName === "edit") && a.path) {
+          bot.liveActivity = `${event.toolName}: ${String(a.path).slice(0, 90)}`;
+        } else if (event.toolName === "dispatch_bot" && a.botId) {
+          bot.liveActivity = `派活 -> ${String(a.botId).toUpperCase()}`;
+        } else if (event.toolName === "wait_bots") {
+          bot.liveActivity = "等待并行子 Agent 交付...";
+        } else if (event.toolName === "run_pipeline" && a.taskId) {
+          bot.liveActivity = `管线任务: ${String(a.taskId)}`;
+        } else {
+          bot.liveActivity = `调用工具: ${event.toolName}`;
+        }
         this.pushEvent(bot, {
           kind: "tool_start",
           title: `Tool -> ${event.toolName}`,
           body: JSON.stringify(event.args),
         });
+        this.emit("state_dirty", { source: "tool_start", botId: bot.role.id, tool: event.toolName });
       } else if (event.type === "tool_execution_end") {
+        bot.liveToolName = null;
+        bot.liveActivity = event.isError
+          ? `工具 ${event.toolName} 执行报错，正在分析...`
+          : `已完成 ${event.toolName}，正在思考下一步...`;
         const text =
           event.result?.content
             ?.filter((c: any) => c.type === "text")
@@ -2445,19 +2681,94 @@ export class CinemaHarnessRuntime {
           title: `Tool ${event.isError ? "FAILED" : "OK"} <- ${event.toolName}`,
           body: text,
         });
+        this.emit("state_dirty", { source: "tool_end", botId: bot.role.id, tool: event.toolName });
       } else if (event.type === "message_end" && event.message.role === "assistant") {
         const msg = event.message as any;
-        const text = (msg.content || [])
-          .filter((c: any) => c.type === "text")
+        const blocks = Array.isArray(msg.content) ? msg.content : [];
+        const text = blocks
+          .filter((c: any) => c.type === "text" && typeof c.text === "string")
           .map((c: any) => c.text)
           .join("\n")
           .trim();
-        if (text) {
+        const thinking = blocks
+          .filter((c: any) => c.type === "thinking" && typeof c.thinking === "string")
+          .map((c: any) => c.thinking)
+          .join("\n")
+          .trim();
+        const toolCalls = blocks.filter((c: any) => c.type === "toolCall");
+        const stopReason = String(msg.stopReason || "stop");
+
+        if (stopReason === "error") {
+          const errText = String(msg.errorMessage || "模型接口返回异常（stopReason=error）");
+          bot.status = "error";
+          bot.lastError = errText;
+          bot.liveActivity = `请求报错: ${errText.slice(0, 90)}`;
+          this.pushEvent(bot, {
+            kind: "error",
+            title: `模型接口报错 (${bot.providerConfig.modelId})`,
+            body: errText,
+          });
+        } else if (text) {
+          bot.emptyTurnRecoveries = 0;
+          const firstLine = text.split("\n").map((l: string) => l.trim()).find(Boolean) || "";
+          if (firstLine) bot.liveActivity = firstLine.slice(0, 120);
           this.pushEvent(bot, {
             kind: "assistant",
             title: `${bot.role.name} (${bot.providerConfig.modelId})`,
             body: text,
           });
+        } else if (toolCalls.length > 0) {
+          bot.emptyTurnRecoveries = 0;
+        } else if (stopReason !== "aborted") {
+          // Reasoning models (e.g. step-5 on huge contexts) occasionally write their final reply or a raw
+          // XML `<tool_call_...>` inside `reasoning_content` (`thinking`) and stop with empty `content`.
+          // Auto-recover ONCE via Pi's native `followUp()` queue; if still empty, surface cleanly so the UI
+          // never ends in unexplained silence.
+          const hasLeakedXmlTool = LEAKED_XML_TOOL_RE.test(thinking);
+          if (bot.emptyTurnRecoveries < 1) {
+            bot.emptyTurnRecoveries += 1;
+            const traceTitle =
+              stopReason === "length"
+                ? "思考过程达到输出上限 · 自动续跑收尾"
+                : hasLeakedXmlTool
+                  ? "检测到工具调用误入思考链 · 自动纠偏续跑"
+                  : "模型仅返回思考链（正文为空）· 自动续跑输出正文";
+            const nudge =
+              stopReason === "length"
+                ? "你上一轮思考达到了 max_tokens 输出上限，尚未输出正式答复。请精简思考过程，直接给出清晰简洁的中文答复或发起必要的工具调用。"
+                : hasLeakedXmlTool
+                  ? "你刚才把工具调用标签误写在了思考过程（thinking）中，没有通过正式函数调用执行，也没有向用户输出正文。请直接通过正式 tool call 执行下一步，或直接给出清晰的中文答复。"
+                  : "你刚才把回答写在了思考过程中，正式回复正文为空。请不要重复冗长思考，直接向用户输出清晰完整的中文答复。";
+            bot.liveActivity = traceTitle;
+            this.pushEvent(bot, {
+              kind: "system",
+              title: traceTitle,
+              body: thinking
+                ? `已自动发送 1 次续跑纠偏（原因：stopReason=${stopReason}，thinking=${thinking.length} 字，正文=0 字）。\n思考链末尾片段：${thinking.slice(-240)}`
+                : `模型返回空正文（stopReason=${stopReason}），已自动触发 1 次续跑纠偏。`,
+            });
+            agent.followUp({
+              role: "user",
+              content: nudge,
+              timestamp: Date.now(),
+            });
+          } else {
+            const cleanThinking = stripLeakedXmlToolTags(thinking);
+            if (cleanThinking) {
+              bot.liveActivity = cleanThinking.slice(0, 120);
+              this.pushEvent(bot, {
+                kind: "assistant",
+                title: `${bot.role.name} (${bot.providerConfig.modelId} · 思考链兜底显示)`,
+                body: `（模型未输出正式正文，以下为提取的思考结论）\n\n${cleanThinking}`,
+              });
+            } else {
+              this.pushEvent(bot, {
+                kind: "system",
+                title: `模型本轮未输出有效正文（stopReason=${stopReason}）`,
+                body: "自动续跑后模型仍未输出正文或有效工具调用。建议再发一句简短追问，或点击右上角 /fork 开启清爽分支。",
+              });
+            }
+          }
         }
         if (msg.usage) {
           bot.inputTokens += Number(msg.usage.input || 0);
@@ -2492,7 +2803,9 @@ export class CinemaHarnessRuntime {
         } else if (bot.status === "working") {
           bot.status = "done";
         }
+        this.finalizeWorkingState(bot);
         this.emit("roster_updated", this.getRosterSummary());
+        this.emit("state_dirty", { source: "agent_end", botId: bot.role.id });
         this.schedulePersist();
       }
     });
@@ -2540,8 +2853,13 @@ export class CinemaHarnessRuntime {
     const activeAgent = this.ensurePiAgent(bot);
     const startMsgIndex = activeAgent.state.messages.length;
     bot.status = "working";
+    bot.emptyTurnRecoveries = 0;
+    bot.workingStartedAt = Date.now();
+    bot.liveToolName = null;
+    bot.liveActivity = "正在思考与规划任务...";
     bot.lastError = null;
     this.emit("roster_updated", this.getRosterSummary());
+    this.emit("state_dirty", { source: "bot_started", botId: bot.role.id });
 
     try {
       await activeAgent.prompt(text);
@@ -2551,9 +2869,18 @@ export class CinemaHarnessRuntime {
     } catch (err) {
       bot.status = "error";
       bot.lastError = err instanceof Error ? err.message : String(err);
+      this.finalizeWorkingState(bot);
       this.pushEvent(bot, { kind: "error", title: "Pi Runtime Error", body: bot.lastError });
       this.emit("roster_updated", this.getRosterSummary());
+      this.emit("state_dirty", { source: "bot_error", botId: bot.role.id });
       return { ok: false, text: "", error: bot.lastError };
+    } finally {
+      if (bot.status === "working") {
+        bot.status = "done";
+      }
+      this.finalizeWorkingState(bot);
+      this.emit("roster_updated", this.getRosterSummary());
+      this.emit("state_dirty", { source: "bot_finished", botId: bot.role.id });
     }
   }
 
@@ -2691,23 +3018,43 @@ export class CinemaHarnessRuntime {
 
     const agent = this.ensurePiAgent(bot);
     bot.status = "working";
+    bot.emptyTurnRecoveries = 0;
+    bot.workingStartedAt = Date.now();
+    bot.liveToolName = null;
+    bot.liveActivity = "正在分析指令并生成回复...";
     bot.lastError = null;
     this.emit("roster_updated", this.getRosterSummary());
+    this.emit("state_dirty", { source: "bot_started", botId: bot.role.id });
 
     const promptPromise =
       piImages.length > 0 ? agent.prompt(effectiveText, piImages) : agent.prompt(effectiveText);
     const onPromptError = (err: unknown) => {
-      if (bot.agent !== agent) return;
+      if (bot.agent !== agent && !(bot.agent === null && bot.status === "working")) return;
       bot.status = "error";
       bot.lastError = err instanceof Error ? err.message : String(err);
+      this.finalizeWorkingState(bot);
       this.pushEvent(bot, { kind: "error", title: "Pi Runtime Error", body: bot.lastError });
       this.emit("roster_updated", this.getRosterSummary());
+      this.emit("state_dirty", { source: "bot_error", botId: bot.role.id });
     };
     const drainLateQueuedSteering = () => {
-      if (bot.agent !== agent || !agent.hasQueuedMessages()) return;
-      bot.status = "working";
-      this.emit("roster_updated", this.getRosterSummary());
-      agent.continue().then(drainLateQueuedSteering, onPromptError);
+      if (bot.agent === agent && agent.hasQueuedMessages()) {
+        bot.status = "working";
+        bot.workingStartedAt = bot.workingStartedAt || Date.now();
+        this.emit("roster_updated", this.getRosterSummary());
+        agent.continue().then(drainLateQueuedSteering, onPromptError);
+        return;
+      }
+      // Failsafe: if prompt() settles cleanly yet agent_end did not transition status out of "working",
+      // recover immediately so a bot can never freeze indefinitely.
+      if (bot.status === "working" && (bot.agent === agent || bot.agent === null)) {
+        bot.status = "done";
+        this.finalizeWorkingState(bot);
+        this.emit("roster_updated", this.getRosterSummary());
+        this.emit("state_dirty", { source: "bot_settled", botId: bot.role.id });
+      } else if (bot.pendingAgentRebuild && bot.status !== "working") {
+        this.finalizeWorkingState(bot);
+      }
     };
     promptPromise.then(drainLateQueuedSteering, onPromptError);
 
@@ -2777,19 +3124,32 @@ export class CinemaHarnessRuntime {
 
   public abortBot(botId: string): boolean {
     const bot = this.bots.get(botId.toUpperCase());
-    if (!bot || !bot.agent) return false;
+    if (!bot) return false;
     const oldAgent = bot.agent;
-    const br = bot.branches.get(bot.activeBranchId);
-    if (br) {
-      br.messages = [...oldAgent.state.messages];
+    if (!oldAgent && bot.status !== "working") return false;
+    if (oldAgent) {
+      const br = bot.branches.get(bot.activeBranchId);
+      if (br) {
+        br.messages = [...oldAgent.state.messages];
+      }
+      // Detach immediately so late events or slow abort teardown can never block the next prompt
+      bot.agent = null;
+      try {
+        oldAgent.clearAllQueues();
+        oldAgent.abort();
+      } catch {
+        // ignore teardown error
+      }
     }
-    // Detach immediately so late events or slow abort teardown can never block the next prompt
-    bot.agent = null;
     bot.status = "idle";
-    oldAgent.clearAllQueues();
-    oldAgent.abort();
+    bot.pendingAgentRebuild = false;
+    bot.emptyTurnRecoveries = 0;
+    bot.workingStartedAt = null;
+    bot.liveToolName = null;
+    bot.liveActivity = "已由操作员中止";
     this.pushEvent(bot, { kind: "system", title: "Aborted by Operator", body: "Active Pi agent run aborted." });
     this.emit("roster_updated", this.getRosterSummary());
+    this.emit("state_dirty", { source: "bot_aborted", botId: bot.role.id });
     return true;
   }
 

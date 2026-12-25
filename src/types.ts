@@ -91,6 +91,8 @@ export interface WorkflowWaveInfo {
   label: string;
   subtitle: string;
   status: "pending" | "active" | "done" | "blocked";
+  progressPct: number;
+  activeStepLabel: string;
   nodeIds: string[];
   workingCount: number;
   blockedCount: number;
@@ -118,6 +120,8 @@ export interface WorkflowNode {
   costUsd: number;
   guardrailBlocks: number;
   currentTask: string;
+  workingStartedAt?: number | null;
+  liveToolName?: string | null;
   lastDispatchId?: string;
   lastDispatchState?: A2ATaskState;
   lastDispatchAttempts?: number;
@@ -141,10 +145,18 @@ export interface WorkflowGraphSnapshot {
   preset: CrewPresetId;
   updatedAt: number;
   summary: {
+    overallProgressPct: number;
     currentWave: number;
     currentWaveCode: string;
     currentWaveLabel: string;
-    activeWorkingBots: { id: string; name: string; wave: number; task: string }[];
+    activeWorkingBots: {
+      id: string;
+      name: string;
+      wave: number;
+      task: string;
+      workingStartedAt?: number | null;
+      liveToolName?: string | null;
+    }[];
     blockedBots: { id: string; name: string; reason: string }[];
     passedGates: number;
     totalGates: number;

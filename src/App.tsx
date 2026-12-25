@@ -76,6 +76,7 @@ export default function App() {
   const [stagePct, setStagePct] = useState(() => loadNumPref("hc.ui.stagePct", DEFAULT_STAGE_PCT));
   const bodyRef = useRef<HTMLDivElement>(null);
   const keychainHydratedRef = useRef(false);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const hydrateKeychainKeys = useCallback(
     async (
@@ -167,6 +168,14 @@ export default function App() {
     }
   }, [hydrateKeychainKeys]);
 
+  const scheduleRefreshState = useCallback(() => {
+    if (refreshTimerRef.current) return;
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshState();
+    }, 180);
+  }, [refreshState]);
+
   const fetchBotEvents = useCallback(async (botId: string) => {
     try {
       const data = await apiJson<{ events: ConsoleEvent[] }>(
@@ -225,19 +234,19 @@ export default function App() {
       });
       es.addEventListener("roster_updated", (e) => {
         setRoster(JSON.parse((e as MessageEvent).data));
-        void refreshState();
+        scheduleRefreshState();
       });
       es.addEventListener("a2a_task", () => {
-        void refreshState();
+        scheduleRefreshState();
       });
       es.addEventListener("config_updated", (e) => {
         setConfig(JSON.parse((e as MessageEvent).data));
       });
       es.addEventListener("state_dirty", () => {
-        refreshState();
+        scheduleRefreshState();
       });
       es.addEventListener("project_changed", () => {
-        refreshState();
+        void refreshState();
       });
       es.addEventListener("pipeline_job", (e) => {
         const job: PipelineJobSnapshot = JSON.parse((e as MessageEvent).data);
@@ -262,9 +271,13 @@ export default function App() {
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
       es?.close();
     };
-  }, [refreshState, fetchBotEvents]);
+  }, [refreshState, scheduleRefreshState, fetchBotEvents]);
 
   const startResizeSidebar = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -452,9 +465,28 @@ export default function App() {
     }
   };
 
+  const handleAbortBot = useCallback(
+    async (botId: string) => {
+      try {
+        const res = await apiJson<{ ok: boolean; aborted?: boolean }>(
+          `/api/bots/${encodeURIComponent(botId)}/abort`,
+          { method: "POST" },
+        );
+        if (res.aborted) {
+          toast.info(`已中止 ${botId} 当前执行`);
+        } else {
+          toast.info(`${botId} 当前未在运行`);
+        }
+        await refreshState();
+      } catch {
+        toast.error(`中止 ${botId} 失败`);
+      }
+    },
+    [refreshState],
+  );
+
   const handleAbort = async () => {
-    await apiJson(`/api/bots/${encodeURIComponent(activeBotId)}/abort`, { method: "POST" });
-    toast.info("已中止当前 Bot 执行");
+    await handleAbortBot(activeBotId);
   };
 
   const handleFork = async () => {
@@ -843,6 +875,7 @@ export default function App() {
               pipelineCatalog={pipelineCatalog}
               onSelectBot={handleSelectBot}
               onConfigureBot={handleOpenBotConfig}
+              onAbortBot={handleAbortBot}
               onSwitchPreset={handleSwitchPreset}
               onSelectStageTab={setActiveStageTab}
               onRefreshState={refreshState}

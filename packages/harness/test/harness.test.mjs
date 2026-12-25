@@ -9,6 +9,7 @@ import {
   checkCompletionGate,
   checkPathFence,
   CinemaHarnessRuntime,
+  compactMessagesForLlm,
   DEFAULT_ROSTER,
   DISPATCH_SUMMARY_MAX_CHARS,
   EXIT_CODE_EXISTING_HOST,
@@ -654,4 +655,173 @@ test("8. Concurrency guard: mid-run sendPrompt uses Pi steer() and abortBot deta
   } finally {
     rmDirSafe(tmpProj);
   }
+});
+
+test("9. Deferred mid-turn rebuild, null-agent abort recovery, no ghost working dispatches, and per-wave progress telemetry", async () => {
+  const tmpProj = makeTempDir("hc-progress-");
+  try {
+    fs.mkdirSync(path.join(tmpProj, "script"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "script", "SCREENPLAY.md"), "# Screenplay\n", "utf-8");
+
+    const rt = new CinemaHarnessRuntime(tmpProj, {
+      persist: false,
+      watchFiles: false,
+      preset: "compact-7",
+      subBotExecutor: async (botId) => ({ ok: true, output: `Completed ${botId}` }),
+    });
+
+    const director = rt.bots.get("DIRECTOR");
+    assert.ok(director);
+
+    // 9a. Mid-turn updateBotConfig MUST NOT null bot.agent while status === "working"
+    const sentinelAgent = {
+      state: { isStreaming: true, messages: [] },
+      clearAllQueues() {},
+      abort() {},
+    };
+    director.agent = sentinelAgent;
+    director.status = "working";
+    director.workingStartedAt = Date.now() - 5000;
+
+    const cfgRes = rt.updateBotConfig("DIRECTOR", {
+      hasCustomModel: true,
+      provider: "stepfun",
+      modelId: "step-5",
+      thinkingLevel: "xhigh",
+    });
+    assert.equal(cfgRes.ok, true);
+    assert.equal(director.agent, sentinelAgent, "Mid-turn config update must preserve active bot.agent so agent_end is never dropped");
+    assert.equal(director.pendingAgentRebuild, true, "Mid-turn config update must mark pendingAgentRebuild=true");
+
+    // 9b. Even if bot.agent is somehow null while status === "working", abortBot MUST still recover status -> "idle"
+    director.agent = null;
+    director.status = "working";
+    const recovered = rt.abortBot("DIRECTOR");
+    assert.equal(recovered, true, "abortBot must recover stuck working bot even when bot.agent is null");
+    assert.equal(director.status, "idle");
+    assert.equal(director.pendingAgentRebuild, false);
+    assert.equal(director.workingStartedAt, null);
+
+    // 9c. Async dispatch that finishes BEFORE waitBots() MUST NOT appear as a ghost working bot
+    const asyncRes = await rt.dispatchBot({
+      botId: "CRITIC",
+      task: "Quick check",
+      async: true,
+      autoRework: false,
+    });
+    assert.equal(asyncRes.ok && asyncRes.async, true);
+    // Give microtask/promise loop a tick to settle without calling waitBots()
+    await new Promise((r) => setTimeout(r, 40));
+
+    const wf = rt.getWorkflowGraph(null);
+    assert.equal(
+      wf.summary.activeWorkingBots.length,
+      0,
+      "Settled async dispatch must not linger in activeWorkingBots before waitBots()",
+    );
+    assert.equal(wf.summary.activeDispatches, 0);
+    assert.equal(typeof wf.summary.overallProgressPct, "number");
+    assert.ok(wf.summary.overallProgressPct >= 0 && wf.summary.overallProgressPct <= 100);
+    assert.equal(wf.waves.length, 6);
+    assert.equal(wf.waves[0].progressPct, 100, "W0 with SCREENPLAY.md must report 100%");
+    for (const w of wf.waves) {
+      assert.ok(w.progressPct >= 0 && w.progressPct <= 100, `Wave ${w.code} progressPct must be 0..100`);
+      assert.ok(typeof w.activeStepLabel === "string" && w.activeStepLabel.length > 0);
+    }
+
+    // Drain pendingDispatches cleanly
+    await rt.waitBots([asyncRes.dispatchId]);
+    rt.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("10. Context compaction strips dead thinking-only/aborted turns, folds old tool results, and slides cleanly on user boundaries", () => {
+  const msgs = [];
+  for (let i = 0; i < 45; i++) {
+    msgs.push({ role: "user", content: `Turn ${i}: check area ${i}`, timestamp: 1000 + i * 10 });
+    // Dead aborted turn should be stripped
+    if (i === 5) {
+      msgs.push({
+        role: "assistant",
+        stopReason: "aborted",
+        errorMessage: "Request was aborted.",
+        content: [],
+        timestamp: 1000 + i * 10 + 1,
+      });
+    }
+    // Thinking-only silent stop with leaked XML should be stripped
+    if (i === 10) {
+      msgs.push({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "thinking", thinking: "hmm <tool_call_123><function=bash></function></tool_call_123>" }],
+        timestamp: 1000 + i * 10 + 2,
+      });
+    }
+    msgs.push({
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [
+        { type: "thinking", thinking: `Long internal reasoning for turn ${i}`.repeat(20) },
+        { type: "toolCall", id: `call_${i}`, name: "bash", arguments: { command: `echo ${i}` } },
+      ],
+      timestamp: 1000 + i * 10 + 3,
+    });
+    msgs.push({
+      role: "toolResult",
+      toolCallId: `call_${i}`,
+      toolName: "bash",
+      isError: false,
+      content: [{ type: "text", text: `STDOUT_${i}_` + "X".repeat(3000) }],
+      timestamp: 1000 + i * 10 + 4,
+    });
+    msgs.push({
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "thinking", thinking: `Final reasoning ${i}` },
+        { type: "text", text: `Completed area ${i}.` },
+      ],
+      timestamp: 1000 + i * 10 + 5,
+    });
+  }
+
+  const compacted = compactMessagesForLlm(msgs);
+  assert.ok(compacted.length < msgs.length, "Long history must be compacted below raw length");
+  assert.ok(compacted.length <= 84, `Compacted length (${compacted.length}) must stay <= 84`);
+  assert.equal(compacted[0].role, "user", "Sliding window must start cleanly on a user turn");
+  assert.equal(
+    String(compacted[0].content).includes("上下文滑动窗口"),
+    true,
+    "First user message should carry a single-line sliding window note",
+  );
+
+  // Verify ZERO orphaned toolResults and ZERO aborted/empty-no-tool assistant messages
+  for (let i = 0; i < compacted.length; i++) {
+    const m = compacted[i];
+    if (m.role === "toolResult") {
+      assert.ok(i > 0, "toolResult must never be first message");
+      const prev = compacted[i - 1];
+      assert.ok(
+        prev.role === "assistant" || prev.role === "toolResult",
+        "toolResult must always follow assistant(toolCall) or sibling toolResult",
+      );
+    }
+    if (m.role === "assistant") {
+      assert.notEqual(m.stopReason, "aborted");
+      const hasTextOrTool = (m.content || []).some(
+        (b) => (b.type === "text" && b.text.trim()) || b.type === "toolCall",
+      );
+      assert.equal(hasTextOrTool, true, "Assistant turns in LLM context must have text or toolCall");
+    }
+  }
+
+  // Older toolResult in compacted window should be folded, while latest toolResult stays intact
+  const oldTool = compacted.find((m) => m.role === "toolResult");
+  const lastTool = [...compacted].reverse().find((m) => m.role === "toolResult");
+  assert.ok(oldTool && lastTool);
+  assert.ok(oldTool.content[0].text.includes("已自动折叠"), "Older toolResult should be folded");
+  assert.ok(lastTool.content[0].text.length > 2500, "Recent toolResult should remain full fidelity");
 });
