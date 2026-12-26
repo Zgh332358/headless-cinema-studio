@@ -2,7 +2,7 @@
 
 > **优先级 / Priority**：`P3 · Agent 工具链鲁棒性与 Windows 体验打磨`
 > **状态 / Status**：已实现并附单元测试（PR Branch: `fix/p3-windows-bash-edit-tools`）
-> **涉及模块**：`packages/harness/src/runtime.ts`、`packages/harness/test/harness.test.mjs`
+> **涉及模块**：`packages/harness/src/runtime.ts`、`packages/harness/test/p3-windows-tools.test.mjs`
 
 ---
 

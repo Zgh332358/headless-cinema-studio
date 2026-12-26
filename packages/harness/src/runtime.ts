@@ -697,6 +697,67 @@ const RECENT_FULL_TAIL_MESSAGES = 18;
 const RECENT_THINKING_KEEP_MESSAGES = 6;
 const OLD_TOOL_RESULT_MAX_CHARS = 2000;
 const LEAKED_XML_TOOL_RE = /<tool_call\b|<\/tool_call|<function\s*=|<invoke\b/i;
+const CONTENT_FILTER_ERROR_RE =
+  /\b451\b|content\s+you\s+provided|content[_\s-]*filter|content[_\s-]*blocked|outputted\s+is\s+blocked|safety[_\s-]*filter|敏感内容|违规内容/i;
+
+export function isContentFilterError(message: string): boolean {
+  return CONTENT_FILTER_ERROR_RE.test(String(message || ""));
+}
+
+/**
+ * Inspect messages produced during a Pi Agent turn (starting at `startMsgIndex`) so callers
+ * NEVER swallow `stopReason === "error"` / `"aborted"` failures that pi-agent-core resolves
+ * without throwing. Also extracts image paths read during the failed turn for 451 diagnostics.
+ */
+export function inspectPiTurnOutcome(
+  messages: AgentMessage[],
+  startMsgIndex: number,
+): {
+  failed: boolean;
+  stopReason: string;
+  errorMessage: string;
+  readImagePaths: string[];
+} {
+  const turnMsgs = messages.slice(Math.max(0, startMsgIndex)) as any[];
+  const readImagePaths: string[] = [];
+  let lastAssistant: any = null;
+
+  for (const m of turnMsgs) {
+    if (m?.role === "assistant") {
+      lastAssistant = m;
+    } else if (m?.role === "toolResult") {
+      const p = typeof m?.details?.path === "string" ? m.details.path : "";
+      const hasImg =
+        m?.details?.kind === "image" ||
+        (Array.isArray(m?.content) && m.content.some((b: any) => b?.type === "image"));
+      if (hasImg && p && !readImagePaths.includes(p)) {
+        readImagePaths.push(p);
+      }
+    }
+  }
+
+  const stopReason = String(lastAssistant?.stopReason || "");
+  const rawErr =
+    typeof lastAssistant?.errorMessage === "string" ? lastAssistant.errorMessage.trim() : "";
+
+  if (stopReason === "error") {
+    return {
+      failed: true,
+      stopReason,
+      errorMessage: rawErr || "模型接口返回异常（stopReason=error）",
+      readImagePaths,
+    };
+  }
+  if (stopReason === "aborted") {
+    return {
+      failed: true,
+      stopReason,
+      errorMessage: rawErr || "子 Bot 执行已中止（stopReason=aborted）",
+      readImagePaths,
+    };
+  }
+  return { failed: false, stopReason, errorMessage: "", readImagePaths };
+}
 
 function stripLeakedXmlToolTags(raw: string): string {
   return raw
@@ -716,24 +777,69 @@ function stripLeakedXmlToolTags(raw: string): string {
 export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] {
   if (!Array.isArray(messages) || messages.length === 0) return [];
 
-  const cleaned: AgentMessage[] = [];
+  // 1. Strip dead aborted / error / thinking-only empty assistant turns (without toolCalls)
+  const noDeadAssistant: AgentMessage[] = [];
   for (const raw of messages) {
     const m = raw as any;
     if (m?.role === "assistant") {
       const blocks = Array.isArray(m.content) ? m.content : [];
       const hasToolCall = blocks.some((b: any) => b?.type === "toolCall");
       const hasText = blocks.some((b: any) => b?.type === "text" && String(b.text || "").trim().length > 0);
-      if (!hasToolCall && (m.stopReason === "aborted" || !hasText)) {
+      if (!hasToolCall && (m.stopReason === "aborted" || m.stopReason === "error" || !hasText)) {
         continue;
       }
     }
-    cleaned.push(raw);
+    noDeadAssistant.push(raw);
+  }
+
+  // 2. Collapse consecutive orphaned `user` messages left behind by stripped error/aborted turns
+  const cleaned: AgentMessage[] = [];
+  for (let i = 0; i < noDeadAssistant.length; i++) {
+    const cur = noDeadAssistant[i] as any;
+    const next = noDeadAssistant[i + 1] as any;
+    if (cur?.role === "user" && next?.role === "user") {
+      continue;
+    }
+    cleaned.push(noDeadAssistant[i]);
+  }
+
+  // Locate the start of the active user turn so prior-turn images can be unloaded safely
+  // without ever touching images read inside the currently executing turn.
+  let activeTurnUserIdx = -1;
+  for (let i = cleaned.length - 1; i >= 0; i--) {
+    if ((cleaned[i] as any)?.role === "user") {
+      activeTurnUserIdx = i;
+      break;
+    }
   }
 
   const totalLen = cleaned.length;
   const slimmed: AgentMessage[] = cleaned.map((raw, idx) => {
     const distFromEnd = totalLen - 1 - idx;
     const m = raw as any;
+
+    // 3. Unload stale inline image base64 payloads from COMPLETED prior turns (`idx < activeTurnUserIdx`).
+    // Prevents multimodal token bloat AND stops a single 451-flagged reference photo from permanently
+    // poisoning every subsequent dispatch on the same branch!
+    if (
+      activeTurnUserIdx > 0 &&
+      idx < activeTurnUserIdx &&
+      (m?.role === "toolResult" || m?.role === "user") &&
+      Array.isArray(m.content) &&
+      m.content.some((b: any) => b?.type === "image")
+    ) {
+      const pathHint = typeof m?.details?.path === "string" ? m.details.path : "";
+      const nextContent = m.content.map((b: any) => {
+        if (b?.type === "image") {
+          return {
+            type: "text",
+            text: `[历史图片载荷已自动卸载：${pathHint || b.mimeType || "image"}；如需再次查看请重新调用 read()]`,
+          };
+        }
+        return b;
+      });
+      return { ...m, content: nextContent };
+    }
 
     if (m?.role === "assistant" && Array.isArray(m.content) && distFromEnd >= RECENT_THINKING_KEEP_MESSAGES) {
       const withoutThinking = m.content.filter((b: any) => b?.type !== "thinking");
@@ -2704,6 +2810,21 @@ export class CinemaHarnessRuntime {
     const executeLoop = async (): Promise<DispatchRunResult> => {
       const startCost = targetBot.costUsd;
       const startBlocks = targetBot.guardrailBlocks;
+      const dispatchTurnStartedAt = Date.now();
+      let priorScoreMtimeMs: number | undefined;
+      let priorScoreSize: number | undefined;
+      if (this.projectRoot && targetBot.role.requiredGate === "critic_verdict") {
+        const scorePath = path.join(this.projectRoot, "review", "SCOREBOARD.md");
+        if (fs.existsSync(scorePath)) {
+          try {
+            const st = fs.statSync(scorePath);
+            priorScoreMtimeMs = st.mtimeMs;
+            priorScoreSize = st.size;
+          } catch {
+            // ignore stat race
+          }
+        }
+      }
       const outputs: string[] = [];
       let attempts = 0;
       let lastError: string | undefined;
@@ -2753,13 +2874,27 @@ export class CinemaHarnessRuntime {
         }
         if (!runRes.ok) {
           lastError = runRes.error || "子 Bot 执行失败";
+          gate = {
+            ok: false,
+            code: "SUBBOT_EXECUTION_FAILED",
+            reason: `子 Bot 执行异常，未通过完工门禁：${lastError}`,
+          };
           break;
         }
 
-        // Hard Rule #1: Automatic Completion Gate check & rework loop
+        // Hard Rule #1: Automatic Completion Gate check (with freshness verification) & rework loop
         gate = this.projectRoot
-          ? checkCompletionGate(this.projectRoot, targetBot.role)
+          ? checkCompletionGate(this.projectRoot, targetBot.role, {
+              minUpdatedAtMs: dispatchTurnStartedAt,
+              priorScoreMtimeMs,
+              priorScoreSize,
+            })
           : { ok: true, code: "GATE_OK", reason: "未挂载项目目录，跳过磁盘门禁" };
+
+        // Reject silent empty-output sub-bot completions when no fresh verdict was produced
+        if (!runRes.output.trim() && targetBot.role.requiredGate === "critic_verdict" && !gate.ok) {
+          lastError = gate.reason;
+        }
 
         if (gate.ok || !autoRework || attempts > maxReworkRounds) {
           break;
@@ -3457,6 +3592,10 @@ export class CinemaHarnessRuntime {
             title: `模型接口报错 (${bot.providerConfig.modelId})`,
             body: errText,
           });
+          if (isContentFilterError(errText)) {
+            // Mark agent for clean rebuild once run settles so poisoned images cannot lock future turns
+            bot.pendingAgentRebuild = true;
+          }
         } else if (text) {
           bot.emptyTurnRecoveries = 0;
           const firstLine = text.split("\n").map((l: string) => l.trim()).find(Boolean) || "";
@@ -3537,8 +3676,11 @@ export class CinemaHarnessRuntime {
         }
       } else if (event.type === "agent_end") {
         const br = bot.branches.get(bot.activeBranchId)!;
-        br.messages = [...agent.state.messages];
-        if (this.projectRoot && bot.role.requiredGate !== "none") {
+        const endedWith451 = bot.status === "error" && isContentFilterError(bot.lastError || "");
+        br.messages = endedWith451
+          ? stripImagePayloads(agent.state.messages)
+          : [...agent.state.messages];
+        if (this.projectRoot && bot.role.requiredGate !== "none" && bot.status !== "error" && bot.status !== "blocked") {
           const gate = checkCompletionGate(this.projectRoot, bot.role);
           this.pushEvent(bot, {
             kind: "gate_result",
@@ -3614,6 +3756,46 @@ export class CinemaHarnessRuntime {
       await activeAgent.prompt(text);
       await activeAgent.waitForIdle();
       const output = extractLastAssistantText(activeAgent.state.messages, startMsgIndex);
+      const outcome = inspectPiTurnOutcome(activeAgent.state.messages, startMsgIndex);
+      const curStatus = bot.status as BotRuntimeStatus;
+
+      if (outcome.failed || curStatus === "error" || curStatus === "blocked") {
+        const baseErr =
+          outcome.errorMessage ||
+          bot.lastError ||
+          String((activeAgent.state as any)?.errorMessage || "") ||
+          "子 Bot 模型接口调用失败";
+        let finalErr = baseErr;
+
+        // Auto-quarantine poisoned context on HTTP 451 / content-filter blocks so future
+        // dispatches to this bot do not die in a permanent 2-second 451 loop!
+        if (isContentFilterError(baseErr)) {
+          const br = bot.branches.get(bot.activeBranchId);
+          if (br) {
+            br.messages = stripImagePayloads(activeAgent.state.messages.slice(0, startMsgIndex));
+          }
+          bot.agent = null;
+          bot.pendingAgentRebuild = false;
+          const imgHint = outcome.readImagePaths.length
+            ? `本轮读取的图片：${outcome.readImagePaths.join("、")}。`
+            : "";
+          finalErr =
+            `[上游模型内容风控拦截 451] ${baseErr}。${imgHint}` +
+            `Harness 已自动回滚并卸载中毒图片上下文以防后续连环 451；请避开触发风控的实拍参考图，或为「${bot.role.name}」切换其他视觉模型后重试。`;
+          this.pushEvent(bot, {
+            kind: "system",
+            title: "已自动隔离 451 风控中毒上下文",
+            body: finalErr,
+          });
+        }
+
+        if (curStatus !== "blocked") {
+          bot.status = "error";
+        }
+        bot.lastError = finalErr;
+        return { ok: false, text: output, error: finalErr };
+      }
+
       return { ok: true, text: output };
     } catch (err) {
       bot.status = "error";
