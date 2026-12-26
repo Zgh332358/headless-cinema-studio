@@ -81,6 +81,155 @@ export const IMAGE_COMPRESS_THRESHOLD_BYTES = 300 * 1024;
 export const DEFAULT_MAX_CONCURRENT_DISPATCHES = 3;
 export const MAX_ALLOWED_CONCURRENT_DISPATCHES = 12;
 
+/**
+ * Apply a literal text edit with Windows CRLF/LF tolerance, safe `$` handling
+ * (avoiding String.prototype.replace `$&`/`$1` expansion), and closest-line diagnostics.
+ */
+export function applyTextEdit(
+  raw: string,
+  oldText: string,
+  newText: string,
+): { ok: true; next: string; normalizedEol: boolean } | { ok: false; error: string } {
+  if (!oldText) {
+    return { ok: false, error: "oldText must not be empty" };
+  }
+
+  // 1. Exact literal match
+  const exactIdx = raw.indexOf(oldText);
+  if (exactIdx !== -1) {
+    return {
+      ok: true,
+      next: raw.slice(0, exactIdx) + newText + raw.slice(exactIdx + oldText.length),
+      normalizedEol: false,
+    };
+  }
+
+  // 2. Windows CRLF/LF normalized match (preserves file's original EOL style)
+  const fileUsesCrlf = raw.includes("\r\n");
+  const normRaw = raw.replace(/\r\n/g, "\n");
+  const normOld = oldText.replace(/\r\n/g, "\n");
+  const normIdx = normRaw.indexOf(normOld);
+  if (normIdx !== -1) {
+    const normNew = newText.replace(/\r\n/g, "\n");
+    const updatedNorm = normRaw.slice(0, normIdx) + normNew + normRaw.slice(normIdx + normOld.length);
+    return {
+      ok: true,
+      next: fileUsesCrlf ? updatedNorm.replace(/\n/g, "\r\n") : updatedNorm,
+      normalizedEol: true,
+    };
+  }
+
+  // 3. Actionable diagnostic instead of opaque "oldText not found in file"
+  const fileLines = normRaw.split("\n");
+  const needleLine = normOld
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length >= 4);
+  let hint = "";
+  if (needleLine) {
+    const prefix = needleLine.slice(0, Math.min(16, needleLine.length)).toLowerCase();
+    const tokens = needleLine
+      .toLowerCase()
+      .split(/[^a-z0-9_\u4e00-\u9fa5]+/)
+      .filter((t) => t.length >= 3);
+    let bestIdx = -1;
+    let bestScore = 0;
+    for (let i = 0; i < fileLines.length; i++) {
+      const cand = fileLines[i].trim().toLowerCase();
+      if (!cand) continue;
+      let score = cand.includes(prefix) ? 3 : 0;
+      for (const tok of tokens) {
+        if (cand.includes(tok)) score += 1;
+      }
+      if (score > bestScore && score >= 2) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      hint = ` Closest match at line ${bestIdx + 1}: ${JSON.stringify(fileLines[bestIdx].slice(0, 120))}.`;
+    }
+  }
+  return {
+    ok: false,
+    error:
+      `oldText not found in file (${fileLines.length} lines, ${fileUsesCrlf ? "CRLF" : "LF"}).` +
+      `${hint} Call read() on the target file to inspect exact text before retrying edit().`,
+  };
+}
+
+/**
+ * Detect whether a Windows shell command targets PowerShell—either explicitly
+ * (`powershell -NoProfile -Command "..."`) or implicitly via PowerShell cmdlets—
+ * and return the inner script body for UTF-8 + native `$LASTEXITCODE` wrapping.
+ */
+export function extractPowerShellInnerCommand(
+  cmd: string,
+  platform: NodeJS.Platform = process.platform,
+): { shell: "powershell.exe" | "pwsh.exe"; inner: string } | null {
+  if (platform !== "win32") return null;
+  const trimmed = cmd.trim();
+  if (!trimmed) return null;
+
+  // Explicit `powershell(.exe) [flags] -Command "..."` or `'...'`
+  const explicitMatch = trimmed.match(
+    /^(powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+((?:(?:-NoProfile|-NonInteractive|-NoLogo|-ExecutionPolicy\s+\S+)\s+)*)(?:-Command|-c)\s+([\s\S]+)$/i,
+  );
+  if (explicitMatch) {
+    const exe = explicitMatch[1].toLowerCase().startsWith("pwsh") ? "pwsh.exe" : "powershell.exe";
+    const rest = explicitMatch[3].trim();
+    if (rest.startsWith('"') && rest.endsWith('"') && rest.length >= 2) {
+      // Ensure no unescaped closing quote appears before the end (e.g. `powershell -Command "a" && cmd`)
+      const innerRaw = rest.slice(1, -1);
+      let hasPrematureQuote = false;
+      for (let i = 0; i < innerRaw.length; i++) {
+        if (innerRaw[i] === '"' && innerRaw[i - 1] !== "\\" && innerRaw[i - 1] !== "`") {
+          hasPrematureQuote = true;
+          break;
+        }
+      }
+      if (!hasPrematureQuote) {
+        return { shell: exe, inner: innerRaw.replace(/\\"/g, '"') };
+      }
+    } else if (rest.startsWith("'") && rest.endsWith("'") && rest.length >= 2) {
+      const innerRaw = rest.slice(1, -1);
+      if (!innerRaw.replace(/''/g, "").includes("'")) {
+        return { shell: exe, inner: innerRaw.replace(/''/g, "'") };
+      }
+    }
+    return null;
+  }
+
+  // Implicit cmdlet detection (only when not chaining with POSIX/cmd `&&`)
+  if (
+    !trimmed.includes("&&") &&
+    /\b(Get-ChildItem|Get-Location|Get-Content|Set-Content|Test-Path|Select-Object|Write-Output|Join-Path|ForEach-Object|Where-Object|Format-Table|New-Item|Remove-Item)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return { shell: "powershell.exe", inner: trimmed };
+  }
+  return null;
+}
+
+/**
+ * Wrap a Windows PowerShell script so:
+ *  1. Console & pipe output use UTF-8 (eliminating GBK mojibake in Chinese Windows logs).
+ *  2. Native CLI stderr warnings piped through `2>&1 | Select-Object ...` (e.g. Blender
+ *     `DeprecationWarning`, FFmpeg `[swscaler]`) do NOT trigger false exit-code 1
+ *     `NativeCommandError` failures when the native process actually exited with 0.
+ *  3. Genuine native non-zero exit codes and failing PowerShell cmdlets still exit non-zero.
+ */
+export function wrapWindowsPowerShellCommand(inner: string): string {
+  return [
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "$OutputEncoding = [Console]::OutputEncoding",
+    "$global:LASTEXITCODE = $null",
+    inner,
+    "if ($null -ne $global:LASTEXITCODE) { exit ([int]$global:LASTEXITCODE) } elseif ($?) { exit 0 } else { exit 1 }",
+  ].join("\n");
+}
+
 export interface ConcurrencyProbeContext {
   provider: string;
   modelId: string;
@@ -3042,12 +3191,19 @@ export class CinemaHarnessRuntime {
         const abs = path.isAbsolute(params.path) ? path.resolve(params.path) : path.resolve(root, params.path);
         if (!fs.existsSync(abs)) throw new Error(`File not found: ${params.path}`);
         const raw = fs.readFileSync(abs, "utf-8");
-        if (!raw.includes(params.oldText)) throw new Error("oldText not found in file");
-        const next = raw.replace(params.oldText, params.newText);
-        fs.writeFileSync(abs, next, "utf-8");
+        const edited = applyTextEdit(raw, params.oldText, params.newText);
+        if (!edited.ok) throw new Error(edited.error);
+        fs.writeFileSync(abs, edited.next, "utf-8");
         return {
-          content: [{ type: "text", text: `Edited ${params.path}` }],
-          details: { path: params.path },
+          content: [
+            {
+              type: "text",
+              text: edited.normalizedEol
+                ? `Edited ${params.path} (CRLF/LF normalized)`
+                : `Edited ${params.path}`,
+            },
+          ],
+          details: { path: params.path, normalizedEol: edited.normalizedEol },
         };
       },
     };
@@ -3057,7 +3213,7 @@ export class CinemaHarnessRuntime {
       label: "Run Shell Command",
       description:
         process.platform === "win32"
-          ? "Run a shell command in PROJECT_ROOT on Windows (cmd.exe, or PowerShell when using PowerShell cmdlets like Get-ChildItem/Test-Path). Do NOT use POSIX-only commands like ls -la, pwd, or find -maxdepth; prefer .\\venv\\Scripts\\python.exe or PowerShell cmdlets. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ..."
+          ? "Run a shell command in PROJECT_ROOT on Windows (cmd.exe, or PowerShell with UTF-8 + native $LASTEXITCODE protection when using PowerShell cmdlets or `powershell -Command`). Do NOT use POSIX-only commands like ls -la, pwd, or find -maxdepth; prefer .\\venv\\Scripts\\python.exe or PowerShell cmdlets. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ..."
           : "Run a shell command in PROJECT_ROOT. Every Blender call MUST use tools/q.py cpu|gpu -- blender -b -Y --factory-startup ...",
       parameters: Type.Object({
         command: Type.String({ description: "Command line to run in PROJECT_ROOT" }),
@@ -3067,22 +3223,19 @@ export class CinemaHarnessRuntime {
         if (!root) throw new Error("No active PROJECT_ROOT selected.");
         const params = rawParams as { command: string };
         const cmd = params.command;
-        const looksLikePowerShell =
-          process.platform === "win32" &&
-          !/^\s*powershell(\.exe)?\b/i.test(cmd) &&
-          !/^\s*pwsh(\.exe)?\b/i.test(cmd) &&
-          !cmd.includes("&&") &&
-          /\b(Get-ChildItem|Get-Location|Get-Content|Set-Content|Test-Path|Select-Object|Write-Output|Join-Path|ForEach-Object|Where-Object|Format-Table|New-Item|Remove-Item)\b/i.test(
-            cmd,
-          );
-        const { stdout, stderr } = looksLikePowerShell
-          ? await execFileAsync("powershell.exe", ["-NoProfile", "-Command", cmd], {
-              cwd: root,
-              timeout: 180_000,
-              maxBuffer: 4 * 1024 * 1024,
-              windowsHide: true,
-              signal,
-            })
+        const psTarget = extractPowerShellInnerCommand(cmd);
+        const { stdout, stderr } = psTarget
+          ? await execFileAsync(
+              psTarget.shell,
+              ["-NoProfile", "-Command", wrapWindowsPowerShellCommand(psTarget.inner)],
+              {
+                cwd: root,
+                timeout: 180_000,
+                maxBuffer: 4 * 1024 * 1024,
+                windowsHide: true,
+                signal,
+              },
+            )
           : await execAsync(cmd, {
               cwd: root,
               timeout: 180_000,
