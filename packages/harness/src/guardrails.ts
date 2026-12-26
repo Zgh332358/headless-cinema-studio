@@ -183,8 +183,29 @@ export function parseCheckReport(projectRoot: string, area: string): CheckAreaSu
   };
 }
 
+export interface CompletionGateOptions {
+  /**
+   * When set (e.g. during a Director dispatch), deliverables such as `review/SCOREBOARD.md`
+   * must be updated at or after `minUpdatedAtMs` (with a 2s filesystem mtime tolerance),
+   * preventing stale artifacts from prior rounds from falsely passing a new dispatch.
+   */
+  minUpdatedAtMs?: number;
+  /** Optional pre-dispatch mtime/size snapshot for `review/SCOREBOARD.md` */
+  priorScoreMtimeMs?: number;
+  priorScoreSize?: number;
+}
+
+function extractCriticVerdict(markdown: string): string | null {
+  const m = markdown.match(/\b(APPROVE_FOR_FREEZE|BLOCK_FREEZE|NEEDS_REWORK|REJECTED)\b/i);
+  return m ? m[1].toUpperCase() : null;
+}
+
 /** HOOK 3: Code-Enforced Completion Gate */
-export function checkCompletionGate(projectRoot: string, role: BotRole): GuardrailResult {
+export function checkCompletionGate(
+  projectRoot: string,
+  role: BotRole,
+  options?: CompletionGateOptions,
+): GuardrailResult {
   if (role.requiredGate === "none") {
     return { ok: true, code: "GATE_OK", reason: "当前角色无需强制区域完工门禁。" };
   }
@@ -295,7 +316,55 @@ export function checkCompletionGate(projectRoot: string, role: BotRole): Guardra
         details: { failures },
       };
     }
-    return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "对抗审片（CRITIC）审片记分牌与笔记已核验。" };
+
+    const scoreStat = fs.statSync(score);
+    const notesStat = fs.statSync(notes);
+    let verdict: string | null = null;
+    try {
+      verdict = extractCriticVerdict(fs.readFileSync(score, "utf-8"));
+    } catch {
+      verdict = null;
+    }
+
+    const minUpdatedAt = options?.minUpdatedAtMs;
+    const isStaleByTime =
+      typeof minUpdatedAt === "number" && scoreStat.mtimeMs < minUpdatedAt - 2000;
+    const unchangedSincePrior =
+      typeof options?.priorScoreMtimeMs !== "number" ||
+      (scoreStat.mtimeMs === options.priorScoreMtimeMs &&
+        scoreStat.size === options.priorScoreSize);
+
+    if (isStaleByTime && unchangedSincePrior) {
+      const mtimeIso = new Date(scoreStat.mtimeMs).toISOString();
+      const verdictHint = verdict ? `，当前仍为旧结论 ${verdict}` : "";
+      const staleMsg = `review/SCOREBOARD.md 未在本轮审片中更新（最后修改：${mtimeIso}${verdictHint}）`;
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_STALE",
+        reason: `[完工门禁打回 · 陈旧审片文件] ${staleMsg}，禁止将旧轮次审片文件当作本轮通过回执！`,
+        details: {
+          stale: true,
+          verdict,
+          scoreMtimeMs: scoreStat.mtimeMs,
+          notesMtimeMs: notesStat.mtimeMs,
+          minUpdatedAtMs: minUpdatedAt,
+          failures: [staleMsg],
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      code: "COMPLETION_GATE_PASSED",
+      reason: verdict
+        ? `对抗审片（CRITIC）审片记分牌与笔记已核验（当前结论：${verdict}）。`
+        : "对抗审片（CRITIC）审片记分牌与笔记已核验。",
+      details: {
+        verdict,
+        scoreMtimeMs: scoreStat.mtimeMs,
+        notesMtimeMs: notesStat.mtimeMs,
+      },
+    };
   }
 
   return { ok: true, code: "GATE_OK", reason: "门禁通过。" };

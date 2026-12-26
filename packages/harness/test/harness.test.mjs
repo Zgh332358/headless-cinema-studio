@@ -16,6 +16,8 @@ import {
   getHostFilePath,
   getLastRunLogPath,
   initProjectFromTemplate,
+  inspectPiTurnOutcome,
+  isContentFilterError,
   loadPackRoster,
   MAX_DISPATCHES_PER_REQUEST,
   runWatchdog,
@@ -961,63 +963,126 @@ test("11. Director dispatch concurrency pool, per-API-key concurrency probe (429
   }
 });
 
-test("12. P3-2: Separate currentRunGuardrailBlocks from historical guardrailBlocks and keep dry-run testGuardrail clean", async () => {
-  const tmpProj = makeTempDir("hc-guard-ux-");
+test("12. P1-1: Never swallow stopReason=error (451), unload prior-turn images, and reject stale CRITIC SCOREBOARD", async () => {
+  const tmpProj = makeTempDir("hc-p1-critic-");
   try {
+    // 12a. inspectPiTurnOutcome catches Pi stopReason="error" (451) + extracts read image paths
+    const turnMsgs = [
+      { role: "user", content: "Old completed turn", timestamp: 100 },
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Old ok" }], timestamp: 101 },
+      { role: "user", content: "Fresh v5 audit", timestamp: 200 },
+      {
+        role: "toolResult",
+        toolCallId: "tc_img",
+        toolName: "read",
+        details: { path: "stills/ASM/xujiahui_exit_refs/exit_12.jpg", kind: "image" },
+        content: [
+          { type: "text", text: "Loaded image stills/ASM/xujiahui_exit_refs/exit_12.jpg (80 KB)" },
+          { type: "image", data: "FAKEB64DATA", mimeType: "image/jpeg" },
+        ],
+        isError: false,
+        timestamp: 201,
+      },
+      {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "451 The content you provided or machine outputted is blocked.",
+        content: [],
+        timestamp: 202,
+      },
+    ];
+    const outcome = inspectPiTurnOutcome(turnMsgs, 2);
+    assert.equal(outcome.failed, true);
+    assert.equal(outcome.stopReason, "error");
+    assert.equal(isContentFilterError(outcome.errorMessage), true);
+    assert.deepEqual(outcome.readImagePaths, ["stills/ASM/xujiahui_exit_refs/exit_12.jpg"]);
+
+    // 12b. compactMessagesForLlm unloads prior-turn image base64 & collapses orphaned failed user turns,
+    //      while keeping images read inside the active turn intact!
+    const poisonedHistory = [
+      ...turnMsgs,
+      { role: "user", content: "Retry 1 (also died with 451)", timestamp: 300 },
+      { role: "assistant", stopReason: "error", errorMessage: "451 blocked", content: [], timestamp: 301 },
+      { role: "user", content: "Current clean v5 audit", timestamp: 400 },
+      {
+        role: "toolResult",
+        toolCallId: "tc_new",
+        toolName: "read",
+        details: { path: "stills/ASM/v5_final/sheet.jpg", kind: "image" },
+        content: [
+          { type: "text", text: "Loaded image stills/ASM/v5_final/sheet.jpg (120 KB)" },
+          { type: "image", data: "FRESH_ACTIVE_TURN_IMG", mimeType: "image/jpeg" },
+        ],
+        isError: false,
+        timestamp: 401,
+      },
+    ];
+    const cleaned = compactMessagesForLlm(poisonedHistory);
+    const serialized = JSON.stringify(cleaned);
+    assert.equal(serialized.includes("FAKEB64DATA"), false, "Prior-turn image base64 MUST be unloaded to prevent 451 poisoning");
+    assert.equal(serialized.includes("FRESH_ACTIVE_TURN_IMG"), true, "Active-turn image MUST stay intact");
+    assert.equal(serialized.includes("Retry 1 (also died with 451)"), false, "Orphaned failed user turn MUST be collapsed");
+
+    // 12c. checkCompletionGate rejects stale SCOREBOARD.md (2 hours old) and passes fresh APPROVE_FOR_FREEZE
+    const criticRole = DEFAULT_ROSTER.find((r) => r.id === "CRITIC");
+    assert.ok(criticRole);
+    fs.mkdirSync(path.join(tmpProj, "review"), { recursive: true });
+    const notesPath = path.join(tmpProj, "review", "NOTES.md");
+    const scorePath = path.join(tmpProj, "review", "SCOREBOARD.md");
+    fs.writeFileSync(notesPath, "# v4 Notes\n", "utf-8");
+    fs.writeFileSync(scorePath, "# v4 Scoreboard\nVERDICT: BLOCK_FREEZE\n", "utf-8");
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000);
+    fs.utimesSync(notesPath, twoHoursAgo, twoHoursAgo);
+    fs.utimesSync(scorePath, twoHoursAgo, twoHoursAgo);
+
+    const staleGate = checkCompletionGate(tmpProj, criticRole, { minUpdatedAtMs: Date.now() });
+    assert.equal(staleGate.ok, false, "Stale 2-hour-old SCOREBOARD.md MUST NOT pass a fresh CRITIC dispatch");
+    assert.equal(staleGate.code, "COMPLETION_GATE_STALE");
+    assert.equal(staleGate.details?.verdict, "BLOCK_FREEZE");
+
+    // 12d. dispatchBot surfaces SUBBOT_EXECUTION_FAILED (never COMPLETION_GATE_PASSED) when sub-bot fails,
+    //      and rejects stale SCOREBOARD when sub-bot skips updating it, then passes once freshly updated
+    let attemptNum = 0;
     const rt = new CinemaHarnessRuntime(tmpProj, {
-      persist: true,
+      persist: false,
       watchFiles: false,
       preset: "compact-7",
-      subBotExecutor: async () => ({ ok: true, output: "OK" }),
+      subBotExecutor: async (_botId, prompt) => {
+        attemptNum += 1;
+        if (attemptNum === 1) {
+          return { ok: false, output: "", error: "451 The content you provided or machine outputted is blocked." };
+        }
+        if (attemptNum === 2) {
+          // Pretend bot replied without touching the 2-hour-old SCOREBOARD.md
+          return { ok: true, output: "Looked at files without updating scoreboard." };
+        }
+        // Rework round updates SCOREBOARD.md freshly with APPROVE_FOR_FREEZE
+        assert.equal(prompt.includes("陈旧审片文件"), true);
+        fs.writeFileSync(scorePath, "# v5 Scoreboard\nVERDICT: APPROVE_FOR_FREEZE\n", "utf-8");
+        return { ok: true, output: "v5 终审通过：APPROVE_FOR_FREEZE" };
+      },
     });
 
-    // 12a. Dry-run interactive guardrail tests MUST NOT pollute production counters
-    const pathDryRun = rt.testGuardrail("DIRECTOR", "path_violation");
-    const cmdDryRun = rt.testGuardrail("DIRECTOR", "bare_blender");
-    assert.equal(pathDryRun.ok, false);
-    assert.equal(cmdDryRun.ok, false);
+    const failDsp = await rt.dispatchBot({ botId: "CRITIC", task: "v5 终审 (触发 451)", autoRework: false });
+    assert.equal(failDsp.ok, true);
+    assert.equal(failDsp.result.ok, false);
+    assert.equal(failDsp.result.gateOk, false, "Failed sub-bot must NEVER report gateOk=true");
+    assert.equal(failDsp.result.gateCode, "SUBBOT_EXECUTION_FAILED");
+    assert.equal(String(failDsp.result.error || "").includes("451"), true);
 
-    const afterDryRun = rt.getRosterSummary().bots.find((b) => b.role.id === "DIRECTOR");
-    assert.equal(afterDryRun.guardrailBlocks, 0, "Dry-run testGuardrail must not inflate historical guardrailBlocks");
-    assert.equal(
-      afterDryRun.currentRunGuardrailBlocks,
-      0,
-      "Dry-run testGuardrail must not inflate currentRunGuardrailBlocks",
-    );
+    const staleThenFresh = await rt.dispatchBot({
+      botId: "CRITIC",
+      task: "v5 终审 (陈旧打回后更新)",
+      autoRework: true,
+      maxReworkRounds: 2,
+    });
+    assert.equal(staleThenFresh.ok, true);
+    assert.equal(staleThenFresh.result.attempts, 2, "Stale SCOREBOARD must trigger auto-rework round 2");
+    assert.equal(staleThenFresh.result.ok, true);
+    assert.equal(staleThenFresh.result.gateCode, "COMPLETION_GATE_PASSED");
+    assert.equal(staleThenFresh.result.gateReason.includes("APPROVE_FOR_FREEZE"), true);
 
-    // 12b. Genuine production guardrail hit (dispatch circuit breaker) increments BOTH counters
-    for (let i = 0; i < MAX_DISPATCHES_PER_REQUEST; i++) {
-      await rt.dispatchBot({ botId: "CRITIC", task: `probe ${i}`, autoRework: false });
-    }
-    const over = await rt.dispatchBot({ botId: "CRITIC", task: "overflow", autoRework: false });
-    assert.equal(over.ok, false);
-    assert.equal(over.code, "DISPATCH_LIMIT_EXCEEDED");
-
-    const rosterAfterHit = rt.getRosterSummary().bots.find((b) => b.role.id === "DIRECTOR");
-    assert.equal(rosterAfterHit.guardrailBlocks, 1);
-    assert.equal(rosterAfterHit.currentRunGuardrailBlocks, 1);
-
-    const wfAfterHit = rt.getWorkflowGraph(null).nodes.find((n) => n.id === "DIRECTOR");
-    assert.equal(wfAfterHit.guardrailBlocks, 1);
-    assert.equal(wfAfterHit.currentRunGuardrailBlocks, 1);
-
-    // 12c. Aborting / starting a fresh run resets currentRunGuardrailBlocks to 0 while preserving historical count
-    const dirState = rt.bots.get("DIRECTOR");
-    dirState.status = "working";
-    rt.abortBot("DIRECTOR");
-    const afterReset = rt.getRosterSummary().bots.find((b) => b.role.id === "DIRECTOR");
-    assert.equal(afterReset.currentRunGuardrailBlocks, 0, "New/aborted run must clear currentRunGuardrailBlocks");
-    assert.equal(afterReset.guardrailBlocks, 1, "Historical guardrailBlocks audit total must remain intact");
-
-    // 12d. Historical count persists in SQLite while currentRunGuardrailBlocks restarts at 0
-    rt.persistNow();
     rt.dispose();
-
-    const rt2 = new CinemaHarnessRuntime(tmpProj, { persist: true, watchFiles: false, preset: "compact-7" });
-    const reloaded = rt2.getRosterSummary().bots.find((b) => b.role.id === "DIRECTOR");
-    assert.equal(reloaded.guardrailBlocks, 1);
-    assert.equal(reloaded.currentRunGuardrailBlocks, 0);
-    rt2.dispose();
   } finally {
     rmDirSafe(tmpProj);
   }

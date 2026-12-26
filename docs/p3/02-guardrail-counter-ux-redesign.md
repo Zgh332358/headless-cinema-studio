@@ -2,7 +2,7 @@
 
 > **优先级 / Priority**：`P3 · 控制台信息层级与防误判 UX 优化`
 > **状态 / Status**：已实现并附单元测试（PR Branch: `feat/p3-guardrail-counter-ux`）
-> **涉及模块**：`packages/harness/src/types.ts`、`packages/harness/src/runtime.ts`、`packages/harness/src/a2a.ts`、`src/types.ts`、`src/components/BotRosterSidebar.tsx`、`src/components/WorkflowGraphPane.tsx`、`src/components/BotConsolePane.tsx`、`packages/harness/test/harness.test.mjs`
+> **涉及模块**：`packages/harness/src/types.ts`、`packages/harness/src/runtime.ts`、`packages/harness/src/a2a.ts`、`src/types.ts`、`src/components/BotRosterSidebar.tsx`、`src/components/WorkflowGraphPane.tsx`、`src/components/BotConsolePane.tsx`、`packages/harness/test/p3-guardrail-ux.test.mjs`
 
 ---
 
