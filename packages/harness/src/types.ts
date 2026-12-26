@@ -364,6 +364,7 @@ export interface WorkflowNode {
   modelLabel: string;
   costUsd: number;
   guardrailBlocks: number;
+  currentRunGuardrailBlocks: number;
   currentTask: string;
   workingStartedAt?: number | null;
   liveToolName?: string | null;

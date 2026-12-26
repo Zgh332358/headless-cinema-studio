@@ -15,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Terminal,
@@ -789,11 +790,25 @@ export function WorkflowGraphPane({
                         ) : node.gateStatus === "FAIL" ? (
                           <span className="font-mono-code text-[9px] text-[#e07d78]">✕</span>
                         ) : null}
-                        {node.guardrailBlocks > 0 && (
-                          <span className="font-mono-code text-[9px] text-[#e07d78]">
-                            !{node.guardrailBlocks}
+                        {node.status === "blocked" ? (
+                          <span
+                            className="inline-flex items-center gap-0.5 font-mono-code text-[9px] text-[#e07d78]"
+                            title={L("当前已触发熔断停止", "Currently blocked")}
+                          >
+                            <ShieldAlert className="h-2.5 w-2.5" />
                           </span>
-                        )}
+                        ) : node.status === "working" && (node.currentRunGuardrailBlocks ?? 0) > 0 ? (
+                          <span
+                            className="inline-flex items-center gap-0.5 font-mono-code text-[9px] text-[#e4b584]"
+                            title={L(
+                              `本轮已自动防护 ${node.currentRunGuardrailBlocks} 次越权`,
+                              `Protected ${node.currentRunGuardrailBlocks}x in current run`,
+                            )}
+                          >
+                            <ShieldCheck className="h-2.5 w-2.5" />
+                            {node.currentRunGuardrailBlocks}
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -954,6 +969,18 @@ export function WorkflowGraphPane({
                               <div className="flex shrink-0 items-center gap-1.5 font-mono-code text-[9.5px]">
                                 {isWorking ? (
                                   <>
+                                    {(node.currentRunGuardrailBlocks ?? 0) > 0 && (
+                                      <span
+                                        className="inline-flex items-center gap-0.5 text-[#e4b584]"
+                                        title={L(
+                                          `本轮运行中安全围栏已防护 ${node.currentRunGuardrailBlocks} 次（正常运行）`,
+                                          `Guardrail protected ${node.currentRunGuardrailBlocks}x during current run`,
+                                        )}
+                                      >
+                                        <ShieldCheck className="h-2.5 w-2.5" />
+                                        {node.currentRunGuardrailBlocks}
+                                      </span>
+                                    )}
                                     {elapsed && (
                                       <span className="tabular-nums text-[#e4b584]">{elapsed}</span>
                                     )}
@@ -973,12 +1000,29 @@ export function WorkflowGraphPane({
                                         ${node.costUsd.toFixed(2)}
                                       </span>
                                     )}
-                                    {node.guardrailBlocks > 0 && (
-                                      <span className="inline-flex items-center gap-0.5 text-[#e07d78]">
+                                    {node.status === "blocked" ? (
+                                      <span
+                                        className="inline-flex items-center gap-0.5 text-[#e07d78]"
+                                        title={L(
+                                          node.lastError || "已触发熔断保护",
+                                          node.lastError || "Blocked by safety breaker",
+                                        )}
+                                      >
                                         <ShieldAlert className="h-2.5 w-2.5" />
+                                        {L("熔断", "BLK")}
+                                      </span>
+                                    ) : node.guardrailBlocks > 0 ? (
+                                      <span
+                                        className="inline-flex items-center gap-0.5 text-[#6d6a65]"
+                                        title={L(
+                                          `历史安全围栏防护 ${node.guardrailBlocks} 次（已自动拦截，非当前故障或卡死）`,
+                                          `Historical guardrail protections: ${node.guardrailBlocks} (audit count, not active error)`,
+                                        )}
+                                      >
+                                        <ShieldCheck className="h-2.5 w-2.5" />
                                         {node.guardrailBlocks}
                                       </span>
-                                    )}
+                                    ) : null}
                                     {node.gateStatus === "PASS" && (
                                       <span className="text-[#77c991]">PASS</span>
                                     )}
