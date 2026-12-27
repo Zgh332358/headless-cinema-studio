@@ -5,26 +5,34 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
+  ACTIVE_TURN_MAX_LIVE_IMAGES,
   checkCommandFence,
   checkCompletionGate,
   checkPathFence,
   CinemaHarnessRuntime,
   compactMessagesForLlm,
+  createRetryingStream,
   DEFAULT_ROSTER,
   DISPATCH_SUMMARY_MAX_CHARS,
+  evaluateTurnLoopGuard,
   EXIT_CODE_EXISTING_HOST,
   getHostFilePath,
   getLastRunLogPath,
   initProjectFromTemplate,
   inspectPiTurnOutcome,
+  inspectProject,
   isContentFilterError,
+  isQueueKindLocked,
+  isTransientRetryableError,
   loadPackRoster,
   MAX_DISPATCHES_PER_REQUEST,
+  parseRetryAfterMs,
   runWatchdog,
   savePersistedState,
   sqliteDbPath,
   startHarnessDaemon,
 } from "../dist/index.js";
+import { createAssistantMessageEventStream } from "@mariozechner/pi-ai";
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1083,6 +1091,470 @@ test("12. P1-1: Never swallow stopReason=error (451), unload prior-turn images, 
     assert.equal(staleThenFresh.result.gateReason.includes("APPROVE_FOR_FREEZE"), true);
 
     rt.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("15. Incremental SQLite persistence avoids full-DB rewrites and truncates WAL on dispose", () => {
+  const tmpProj = makeTempDir("hc-inc-sqlite-");
+  try {
+    const rt = new CinemaHarnessRuntime(tmpProj, { persist: true, watchFiles: false, preset: "compact-7" });
+    const dirBot = rt.bots.get("DIRECTOR");
+    const lightBot = rt.bots.get("LIGHT");
+    assert.ok(dirBot && lightBot);
+
+    dirBot.branches.get("main").messages.push({
+      role: "user",
+      content: "DIRECTOR_HEAVY_HISTORY_SENTINEL_" + "Z".repeat(4096),
+      timestamp: 1000,
+    });
+    rt.persistNow();
+
+    // Install audit triggers in SQLite to prove incremental writes NEVER delete or rewrite untouched bots/branches!
+    const dbFile = sqliteDbPath(tmpProj);
+    const auditDb = new DatabaseSync(dbFile);
+    auditDb.exec(`
+      CREATE TABLE _audit_ops (op TEXT, target TEXT);
+      CREATE TRIGGER _tr_branches_del AFTER DELETE ON branches
+      BEGIN INSERT INTO _audit_ops VALUES ('branch_delete', OLD.bot_id); END;
+      CREATE TRIGGER _tr_branches_upd AFTER UPDATE ON branches
+      BEGIN INSERT INTO _audit_ops VALUES ('branch_update', NEW.bot_id); END;
+      CREATE TRIGGER _tr_events_del AFTER DELETE ON events
+      BEGIN INSERT INTO _audit_ops VALUES ('event_delete', OLD.bot_id); END;
+    `);
+    auditDb.close();
+
+    // Emit routine events on LIGHT and flush incrementally (no messages_json rewrite!)
+    lightBot.costUsd = 0.1234;
+    rt.testGuardrail("LIGHT", "path_violation");
+    rt.flushDirtyPersist();
+
+    const checkDb = new DatabaseSync(dbFile, { readOnly: true });
+    const opsAfterEvent = checkDb.prepare("SELECT * FROM _audit_ops").all();
+    const lightRow = checkDb.prepare("SELECT cost_usd FROM bots WHERE id = 'LIGHT'").get();
+    const lightEvents = checkDb.prepare("SELECT count(*) as n FROM events WHERE bot_id = 'LIGHT'").get();
+    const dirBranch = checkDb.prepare("SELECT messages_json FROM branches WHERE bot_id = 'DIRECTOR'").get();
+    checkDb.close();
+
+    assert.equal(
+      opsAfterEvent.some((o) => o.op === "branch_delete" || o.op === "branch_update"),
+      false,
+      `Routine event persist must NEVER delete/rewrite branches (saw: ${JSON.stringify(opsAfterEvent)})`,
+    );
+    assert.equal(
+      opsAfterEvent.some((o) => o.op === "event_delete"),
+      false,
+      "Routine event persist (<300 events) must NEVER delete existing events",
+    );
+    assert.equal(Number(lightRow.cost_usd.toFixed(4)), 0.1234);
+    assert.ok(lightEvents.n >= 2);
+    assert.equal(dirBranch.messages_json.includes("DIRECTOR_HEAVY_HISTORY_SENTINEL_"), true);
+
+    // Custom bot add + remove updates ONLY that bot without wiping others
+    const added = rt.addBuilderBot({ id: "TEMP-BOT", name: "临时测试", areas: ["TEMP"] });
+    assert.equal(added.ok, true);
+    const removed = rt.removeBot("TEMP-BOT");
+    assert.equal(removed.ok, true);
+
+    // dispose() runs PRAGMA wal_checkpoint(TRUNCATE) so WAL does not stay bloated on disk
+    rt.dispose();
+    const walPath = `${dbFile}-wal`;
+    if (fs.existsSync(walPath)) {
+      assert.equal(fs.statSync(walPath).size, 0, "WAL file must be truncated to 0 bytes after clean dispose()");
+    }
+
+    // Fresh runtime restores both DIRECTOR sentinel and LIGHT incremental updates
+    const rt2 = new CinemaHarnessRuntime(tmpProj, { persist: true, watchFiles: false, preset: "compact-7" });
+    assert.equal(rt2.bots.has("TEMP-BOT"), false);
+    assert.equal(Number(rt2.bots.get("LIGHT").costUsd.toFixed(4)), 0.1234);
+    assert.equal(
+      JSON.stringify(rt2.bots.get("DIRECTOR").branches.get("main").messages).includes("DIRECTOR_HEAVY_HISTORY_SENTINEL_"),
+      true,
+    );
+    rt2.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("16. Active-turn image cap, duplicate-read dedup, turn loop breaker, and 429 exponential backoff retry", async () => {
+  // 16a. Active-turn multimodal cap (keeps latest ACTIVE_TURN_MAX_LIVE_IMAGES, unloads earlier active-turn images)
+  //      + duplicate text read deduplication
+  const msgs = [{ role: "user", content: "Inspect 6 renders and edit script", timestamp: 100 }];
+  for (let i = 0; i < 6; i++) {
+    msgs.push({
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: `img_${i}`, name: "read", arguments: { path: `stills/f000${i}.jpg` } }],
+      timestamp: 101 + i * 2,
+    });
+    msgs.push({
+      role: "toolResult",
+      toolCallId: `img_${i}`,
+      toolName: "read",
+      details: { path: `stills/f000${i}.jpg`, kind: "image" },
+      content: [
+        { type: "text", text: `Loaded image stills/f000${i}.jpg` },
+        { type: "image", data: `BASE64_PAYLOAD_${i}`, mimeType: "image/jpeg" },
+      ],
+      isError: false,
+      timestamp: 102 + i * 2,
+    });
+  }
+  // Duplicate text read of CONTRACT.md twice inside the active turn
+  msgs.push(
+    {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "rd_1", name: "read", arguments: { path: "CONTRACT.md" } }],
+      timestamp: 200,
+    },
+    {
+      role: "toolResult",
+      toolCallId: "rd_1",
+      toolName: "read",
+      details: { path: "CONTRACT.md", length: 5000 },
+      content: [{ type: "text", text: "OLD_CONTRACT_COPY_" + "A".repeat(3000) }],
+      isError: false,
+      timestamp: 201,
+    },
+    {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "rd_2", name: "read", arguments: { path: "CONTRACT.md" } }],
+      timestamp: 202,
+    },
+    {
+      role: "toolResult",
+      toolCallId: "rd_2",
+      toolName: "read",
+      details: { path: "CONTRACT.md", length: 5000 },
+      content: [{ type: "text", text: "NEW_CONTRACT_COPY_" + "B".repeat(3000) }],
+      isError: false,
+      timestamp: 203,
+    },
+  );
+
+  const compacted = compactMessagesForLlm(msgs);
+  const dump = JSON.stringify(compacted);
+  for (let i = 0; i < 6 - ACTIVE_TURN_MAX_LIVE_IMAGES; i++) {
+    assert.equal(dump.includes(`BASE64_PAYLOAD_${i}`), false, `Older active-turn image #${i} must be unloaded`);
+  }
+  for (let i = 6 - ACTIVE_TURN_MAX_LIVE_IMAGES; i < 6; i++) {
+    assert.equal(dump.includes(`BASE64_PAYLOAD_${i}`), true, `Latest active-turn image #${i} must remain intact`);
+  }
+  assert.equal(dump.includes("OLD_CONTRACT_COPY_"), false, "Superseded duplicate read(CONTRACT.md) must be deduplicated");
+  assert.equal(dump.includes("NEW_CONTRACT_COPY_"), true, "Latest read(CONTRACT.md) must stay full fidelity");
+
+  // 16b. Per-turn tool step breaker & consecutive same-read loop guard
+  const loopState = { turnToolCallCount: 0, consecutiveReadCounts: new Map() };
+  assert.equal(evaluateTurnLoopGuard(loopState, "read", { path: "CONTRACT.md" }, 10, 3).ok, true);
+  assert.equal(evaluateTurnLoopGuard(loopState, "read", { path: "CONTRACT.md" }, 10, 3).ok, true);
+  assert.equal(evaluateTurnLoopGuard(loopState, "read", { path: "CONTRACT.md" }, 10, 3).ok, true);
+  const dupBlocked = evaluateTurnLoopGuard(loopState, "read", { path: "CONTRACT.md" }, 10, 3);
+  assert.equal(dupBlocked.ok, false);
+  assert.equal(dupBlocked.code, "DUPLICATE_READ_LOOP");
+
+  // Running edit/bash clears consecutive read counts so verifying an edited file succeeds
+  assert.equal(evaluateTurnLoopGuard(loopState, "edit", { path: "work/LIGHT/build.py" }, 10, 3).ok, true);
+  assert.equal(evaluateTurnLoopGuard(loopState, "read", { path: "CONTRACT.md" }, 10, 3).ok, true);
+
+  // Exceeding per-turn maxToolCalls triggers TURN_STEP_LIMIT_EXCEEDED
+  const tightState = { turnToolCallCount: 0, consecutiveReadCounts: new Map() };
+  assert.equal(evaluateTurnLoopGuard(tightState, "bash", { command: "echo 1" }, 2, 3).ok, true);
+  assert.equal(evaluateTurnLoopGuard(tightState, "bash", { command: "echo 2" }, 2, 3).ok, true);
+  const stepBlocked = evaluateTurnLoopGuard(tightState, "bash", { command: "echo 3" }, 2, 3);
+  assert.equal(stepBlocked.ok, false);
+  assert.equal(stepBlocked.code, "TURN_STEP_LIMIT_EXCEEDED");
+
+  // 16c. Retry classification & Retry-After parsing
+  assert.equal(isTransientRetryableError("429 request limited TPM reached, current: 8588965, limit: 8000000"), true);
+  assert.equal(isTransientRetryableError("429 request limited concurrency reached, current: 6, limit: 5"), true);
+  assert.equal(isTransientRetryableError("terminated"), true);
+  assert.equal(isTransientRetryableError("503 Service Unavailable"), true);
+  assert.equal(isTransientRetryableError("451 The content you provided or machine outputted is blocked."), false);
+  assert.equal(isTransientRetryableError("401 Incorrect API key provided"), false);
+  assert.equal(parseRetryAfterMs("Rate limit exceeded, retry-after: 2s"), 2000);
+
+  // 16d. createRetryingStream retries 429 twice and succeeds cleanly on attempt 3
+  const baseMsg = {
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "stepfun",
+    model: "step-5",
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+  let attempts = 0;
+  const retryNotices = [];
+  const sOk = createRetryingStream(
+    () => {
+      attempts += 1;
+      const inner = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        if (attempts <= 2) {
+          const errMsg = { ...baseMsg, stopReason: "error", errorMessage: "429 request limited concurrency reached" };
+          inner.push({ type: "start", partial: baseMsg });
+          inner.push({ type: "error", reason: "error", error: errMsg });
+          inner.end(errMsg);
+        } else {
+          const okMsg = { ...baseMsg, content: [{ type: "text", text: "Recovered cleanly!" }], stopReason: "stop" };
+          inner.push({ type: "start", partial: baseMsg });
+          inner.push({ type: "text_delta", contentIndex: 0, delta: "Recovered cleanly!", partial: okMsg });
+          inner.push({ type: "done", reason: "stop", message: okMsg });
+          inner.end(okMsg);
+        }
+      });
+      return inner;
+    },
+    {
+      model: { api: "openai-completions", provider: "stepfun", id: "step-5" },
+      maxRetries: 3,
+      baseDelayMs: 10,
+      maxDelayMs: 40,
+      onRetry: (info) => retryNotices.push(info),
+    },
+  );
+  const eventsOk = [];
+  for await (const ev of sOk) eventsOk.push(ev.type);
+  const finalOk = await sOk.result();
+  assert.equal(attempts, 3);
+  assert.equal(retryNotices.length, 2);
+  assert.deepEqual(eventsOk, ["start", "text_delta", "done"], "No error event must leak on recovered retry");
+  assert.equal(finalOk.stopReason, "stop");
+
+  // 16e. Non-retryable 451 fails immediately on attempt 1 with zero retries
+  let attempts451 = 0;
+  const s451 = createRetryingStream(
+    () => {
+      attempts451 += 1;
+      const inner = createAssistantMessageEventStream();
+      queueMicrotask(() => {
+        const errMsg = { ...baseMsg, stopReason: "error", errorMessage: "451 The content you provided is blocked." };
+        inner.push({ type: "start", partial: baseMsg });
+        inner.push({ type: "error", reason: "error", error: errMsg });
+        inner.end(errMsg);
+      });
+      return inner;
+    },
+    { maxRetries: 3, baseDelayMs: 10 },
+  );
+  const final451 = await s451.result();
+  assert.equal(attempts451, 1, "451 content filter must NOT be retried");
+  assert.equal(final451.stopReason, "error");
+});
+
+test("17. Guardrail hardening: DIRECTOR render/APPROVED lock, Command Fence false-positive fixes, and blender/audio staleness", async () => {
+  const tmpProj = makeTempDir("hc-guard-harden-");
+  try {
+    const compactRoster = loadPackRoster("blender-pov", "compact-7");
+    const director = compactRoster.find((r) => r.id === "DIRECTOR");
+    const light = compactRoster.find((r) => r.id === "LIGHT");
+    const builderA = compactRoster.find((r) => r.id === "BUILDER-A");
+    const sound = compactRoster.find((r) => r.id === "SOUND");
+    assert.ok(director && light && builderA && sound);
+
+    // 17a. Even DIRECTOR is blocked from writing render/APPROVED via write/edit or bash
+    assert.equal(checkPathFence(tmpProj, director, "render/APPROVED").code, "PATH_FENCE_APPROVAL_LOCK");
+    assert.equal(checkPathFence(tmpProj, director, "render/DELIVERY.md").ok, true);
+    assert.equal(checkCommandFence(director, "echo ok > render/APPROVED").code, "COMMAND_FENCE_APPROVAL_LOCK");
+    assert.equal(checkCommandFence(director, "Set-Content -Path render\\APPROVED -Value ok").code, "COMMAND_FENCE_APPROVAL_LOCK");
+    assert.equal(checkCommandFence(director, "Test-Path render\\APPROVED").ok, true);
+
+    // 17b. Command Fence eliminates false positives while still catching real bare Blender calls
+    assert.equal(
+      checkCommandFence(
+        light,
+        `powershell.exe -NoProfile -Command "$ErrorActionPreference='Continue'; & '.\\venv\\Scripts\\python.exe' 'tools\\q.py' gpu -- blender -b -Y --factory-startup --python core\\assemble.py -- --frames 1"`,
+      ).ok,
+      true,
+      "Quoted 'tools\\q.py' gpu in PowerShell must be allowed",
+    );
+    assert.equal(
+      checkCommandFence(
+        director,
+        `powershell -NoProfile -Command "Get-Process blender -ErrorAction SilentlyContinue"`,
+      ).ok,
+      true,
+      "Read-only Get-Process blender inspection must be allowed",
+    );
+    assert.equal(
+      checkCommandFence(
+        director,
+        `.\\venv\\Scripts\\python.exe -c "# inspect blender camera\nprint('ok')"`,
+      ).ok,
+      true,
+      "Benign inline python mentioning blender in comments/strings must be allowed",
+    );
+    assert.equal(checkCommandFence(director, `echo checking blender pipeline`).ok, true);
+
+    // Real bypasses MUST still be blocked!
+    assert.equal(
+      checkCommandFence(light, `"C:\\Program Files\\Blender Foundation\\Blender 4.2\\blender.exe" -b -Y --python work\\LIGHT\\build.py`).code,
+      "COMMAND_FENCE_BYPASS_QUEUE",
+    );
+    assert.equal(
+      checkCommandFence(light, `cd work && blender -b -Y --python LIGHT\\build.py`).code,
+      "COMMAND_FENCE_BYPASS_QUEUE",
+    );
+    assert.equal(
+      checkCommandFence(light, `python -c "import subprocess; subprocess.run(['blender', '-b', '-Y'])"`).code,
+      "COMMAND_FENCE_BYPASS_QUEUE",
+    );
+
+    // 17c. blender_check & audio_check reject stale check reports / spectrograms older than source assets
+    fs.mkdirSync(path.join(tmpProj, "publish"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "board", "check"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "audio"), { recursive: true });
+
+    const oldTime = new Date(Date.now() - 120_000);
+    const freshTime = new Date(Date.now() - 5_000);
+    for (const area of builderA.areas) {
+      const bp = path.join(tmpProj, "publish", `${area}.blend`);
+      const cp = path.join(tmpProj, "board", "check", `${area}.txt`);
+      fs.writeFileSync(bp, "BLENDER_V2", "utf-8");
+      fs.writeFileSync(cp, "SUMMARY: 0 FAIL, 0 WARN\n", "utf-8");
+      fs.utimesSync(bp, freshTime, freshTime);
+      fs.utimesSync(cp, oldTime, oldTime); // stale check report!
+    }
+    const staleBlendGate = checkCompletionGate(tmpProj, builderA);
+    assert.equal(staleBlendGate.ok, false);
+    assert.equal(staleBlendGate.code, "COMPLETION_GATE_STALE");
+
+    // Refresh check reports -> passes
+    for (const area of builderA.areas) {
+      const cp = path.join(tmpProj, "board", "check", `${area}.txt`);
+      fs.utimesSync(cp, freshTime, freshTime);
+    }
+    assert.equal(checkCompletionGate(tmpProj, builderA).ok, true);
+
+    // Stale audio spectrogram older than mix.wav -> COMPLETION_GATE_STALE
+    const wavPath = path.join(tmpProj, "audio", "mix.wav");
+    const specPath = path.join(tmpProj, "audio", "mix_spec.png");
+    fs.writeFileSync(wavPath, "RIFF_WAV", "utf-8");
+    fs.writeFileSync(specPath, "PNG_SPEC", "utf-8");
+    fs.utimesSync(wavPath, freshTime, freshTime);
+    fs.utimesSync(specPath, oldTime, oldTime);
+    const staleAudioGate = checkCompletionGate(tmpProj, sound);
+    assert.equal(staleAudioGate.ok, false);
+    assert.equal(staleAudioGate.code, "COMPLETION_GATE_STALE");
+
+    fs.utimesSync(specPath, freshTime, freshTime);
+    assert.equal(checkCompletionGate(tmpProj, sound).ok, true);
+
+    // 17d. Empty-output sub-bot dispatch touching zero files MUST be rejected as COMPLETION_GATE_STALE
+    const rt = new CinemaHarnessRuntime(tmpProj, {
+      persist: false,
+      watchFiles: false,
+      preset: "compact-7",
+      subBotExecutor: async () => ({ ok: true, output: "" }),
+    });
+    const ghostDsp = await rt.dispatchBot({
+      botId: "BUILDER-A",
+      task: "Rebuild SHELL",
+      autoRework: false,
+    });
+    assert.equal(ghostDsp.ok, true);
+    assert.equal(ghostDsp.result.ok, false);
+    assert.equal(ghostDsp.result.gateCode, "COMPLETION_GATE_STALE");
+    rt.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("18. project-state fixes: film.width/height, honest null audio telemetry, dynamic comparePairs, and .slots lock probe", async () => {
+  const tmpProj = makeTempDir("hc-projstate-");
+  try {
+    fs.writeFileSync(
+      path.join(tmpProj, "config.json"),
+      JSON.stringify({
+        project_name: "custom-metro-film",
+        film: { fps: 30, frames: 600, width: 2560, height: 1440 },
+        scene_areas: ["PLATFORM", "STREET"],
+      }),
+      "utf-8",
+    );
+    fs.mkdirSync(path.join(tmpProj, "audio"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "audio", "mix.wav"), "RIFF_AUDIO", "utf-8");
+
+    // Dynamic compare pairs (no backyard-house reference files present)
+    fs.mkdirSync(path.join(tmpProj, "stills", "greybox"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "stills", "ASM", "v5_final"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "stills", "greybox", "sheet.jpg"), "JPG", "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "stills", "greybox", "f0001.jpg"), "JPG", "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "stills", "ASM", "v5_final", "sheet.jpg"), "JPG", "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "stills", "ASM", "v5_final", "f0001.jpg"), "JPG", "utf-8");
+
+    // Unlocked leftover .slots/gpu0.lock file MUST report gpuLocked=false
+    fs.mkdirSync(path.join(tmpProj, ".slots"), { recursive: true });
+    const gpuLockPath = path.join(tmpProj, ".slots", "gpu0.lock");
+    fs.writeFileSync(gpuLockPath, "", "utf-8");
+
+    const snap1 = await inspectProject(tmpProj);
+    assert.equal(snap1.film.width, 2560, "Must read film.width directly when film.resolution is absent");
+    assert.equal(snap1.film.height, 1440, "Must read film.height directly when film.resolution is absent");
+    assert.equal(snap1.audio.lufs, null, "Must NEVER fabricate hardcoded -16.00 LUFS when unmeasured");
+    assert.equal(snap1.audio.truePeak, null, "Must NEVER fabricate hardcoded -4.82 dBTP when unmeasured");
+    assert.equal(snap1.queue.gpuLocked, false, "Unlocked leftover .slots/gpu0.lock must report false");
+    assert.ok(
+      snap1.comparePairs.some((cp) => cp.rightRel === "stills/ASM/v5_final/sheet.jpg"),
+      "Dynamic comparePairs must pair greybox sheet with latest ASM round sheet on custom projects",
+    );
+    assert.ok(
+      snap1.comparePairs.some((cp) => cp.rightRel === "stills/ASM/v5_final/f0001.jpg"),
+      "Dynamic comparePairs must pair matching keyframes on custom projects",
+    );
+
+    // Once real measured audio telemetry exists in review/SCOREBOARD.md, inspectProject extracts it
+    fs.mkdirSync(path.join(tmpProj, "review"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpProj, "review", "SCOREBOARD.md"),
+      "Audio: -15.40 LUFS, -2.10 dBTP\n",
+      "utf-8",
+    );
+    const snap2 = await inspectProject(tmpProj);
+    assert.equal(snap2.audio.lufs, "-15.40 LUFS");
+    assert.equal(snap2.audio.truePeak, "-2.10 dBTP");
+
+    // Live Windows OS byte-0 lock probe using Win32 LockFile (same OS lock primitive as Python msvcrt.locking in tools/q.py)
+    if (process.platform === "win32") {
+      const { spawn } = await import("node:child_process");
+      const psScript = [
+        "$fs = [System.IO.File]::Open($env:HC_LOCK_TEST_PATH, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)",
+        "$fs.Lock(0, 1)",
+        "[Console]::Out.WriteLine('LOCKED')",
+        "[Console]::Out.Flush()",
+        "Start-Sleep -Milliseconds 700",
+        "$fs.Unlock(0, 1)",
+        "$fs.Close()",
+      ].join("; ");
+      const lockedOk = await new Promise((resolve) => {
+        const child = spawn("powershell.exe", ["-NoProfile", "-Command", psScript], {
+          env: { ...process.env, HC_LOCK_TEST_PATH: gpuLockPath },
+          windowsHide: true,
+        });
+        let sawLocked = false;
+        let probeWhileLocked = null;
+        child.stdout?.on("data", (buf) => {
+          if (!sawLocked && String(buf).includes("LOCKED")) {
+            sawLocked = true;
+            probeWhileLocked = isQueueKindLocked(tmpProj, "gpu");
+          }
+        });
+        child.on("error", () => resolve(null));
+        child.on("close", () => {
+          if (!sawLocked) resolve(null);
+          else resolve({ probeWhileLocked, probeAfterRelease: isQueueKindLocked(tmpProj, "gpu") });
+        });
+      });
+      assert.ok(lockedOk, "Windows Win32 LockFile probe child process must run");
+      assert.equal(lockedOk.probeWhileLocked, true, "Active .slots/gpu0.lock OS byte lock must be detected as locked");
+      assert.equal(lockedOk.probeAfterRelease, false, "Released .slots/gpu0.lock must return to unlocked");
+    }
   } finally {
     rmDirSafe(tmpProj);
   }

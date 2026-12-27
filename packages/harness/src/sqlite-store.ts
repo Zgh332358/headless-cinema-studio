@@ -152,6 +152,7 @@ function initSchema(db: DatabaseSync): void {
 export class SqliteHarnessStore {
   private projectRoot: string;
   private db: DatabaseSync | null = null;
+  private writeCounter = 0;
 
   constructor(projectRoot: string) {
     this.projectRoot = projectRoot ? path.resolve(projectRoot) : "";
@@ -174,8 +175,39 @@ export class SqliteHarnessStore {
     return db;
   }
 
+  public checkpointWal(
+    mode: "PASSIVE" | "TRUNCATE" = "TRUNCATE",
+  ): { busy: number; log: number; checkpointed: number } | null {
+    if (!this.db) return null;
+    try {
+      const row = this.db.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as
+        | { busy?: number; log?: number; checkpointed?: number }
+        | undefined;
+      if (!row) return null;
+      return {
+        busy: Number(row.busy ?? 0),
+        log: Number(row.log ?? 0),
+        checkpointed: Number(row.checkpointed ?? 0),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private maybePeriodicCheckpoint(): void {
+    this.writeCounter += 1;
+    if (this.writeCounter % 40 === 0) {
+      this.checkpointWal("PASSIVE");
+    }
+  }
+
   public close(): void {
     if (this.db) {
+      try {
+        this.checkpointWal("TRUNCATE");
+      } catch {
+        // ignore checkpoint errors on shutdown
+      }
       try {
         this.db.close();
       } catch {
@@ -422,7 +454,200 @@ export class SqliteHarnessStore {
       throw err;
     }
 
+    this.maybePeriodicCheckpoint();
     return this.dbPath;
+  }
+
+  /**
+   * Incrementally persist global metadata (`meta` table only) without touching bots/branches/events.
+   */
+  public saveMeta(
+    state: Pick<
+      PersistedHarnessState,
+      "schemaVersion" | "savedAt" | "activePreset" | "maxConcurrentDispatches" | "globalConfig" | "providerProfiles"
+    >,
+  ): void {
+    if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+    const db = this.ensureOpen();
+    const now = state.savedAt || Date.now();
+    const safeGlobal = {
+      high: stripApiKey(state.globalConfig.high),
+      fast: stripApiKey(state.globalConfig.fast),
+    };
+    const upsertMeta = db.prepare(
+      "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+    );
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      upsertMeta.run("schema_version", String(state.schemaVersion), now);
+      upsertMeta.run("saved_at", String(now), now);
+      if (state.activePreset) {
+        upsertMeta.run("active_preset", state.activePreset, now);
+      }
+      if (typeof state.maxConcurrentDispatches === "number" && state.maxConcurrentDispatches >= 1) {
+        upsertMeta.run("max_concurrent_dispatches", String(Math.round(state.maxConcurrentDispatches)), now);
+      }
+      upsertMeta.run("global_config", JSON.stringify(safeGlobal), now);
+      if (state.providerProfiles) {
+        upsertMeta.run("provider_profiles", JSON.stringify(state.providerProfiles), now);
+      }
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    this.maybePeriodicCheckpoint();
+  }
+
+  /**
+   * Incrementally upsert a single bot's state (and optionally its branch `messages_json` and/or
+   * newly-emitted `events`) using `ON CONFLICT DO UPDATE` so untouched bots & 70MB+ histories
+   * are NEVER rewritten on routine tool events.
+   */
+  public saveBotIncremental(
+    bot: PersistedBotSnapshot,
+    sortOrder: number,
+    options?: {
+      includeMessages?: boolean;
+      branchIds?: string[];
+      eventsToAppend?: ConsoleEvent[];
+    },
+  ): void {
+    if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+    const db = this.ensureOpen();
+    const safeProvider = stripApiKey(bot.providerConfig);
+    const includeMessages = options?.includeMessages === true;
+    const targetBranchIds = options?.branchIds ? new Set(options.branchIds) : null;
+    const eventsToAppend = options?.eventsToAppend || [];
+
+    const upsertBotStmt = db.prepare(`
+      INSERT INTO bots (
+        id, role_json, active_branch_id, cost_usd, input_tokens, output_tokens,
+        guardrail_blocks, has_custom_model, provider_config_json, thinking_level,
+        extra_system_prompt, sort_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        role_json = excluded.role_json,
+        active_branch_id = excluded.active_branch_id,
+        cost_usd = excluded.cost_usd,
+        input_tokens = excluded.input_tokens,
+        output_tokens = excluded.output_tokens,
+        guardrail_blocks = excluded.guardrail_blocks,
+        has_custom_model = excluded.has_custom_model,
+        provider_config_json = excluded.provider_config_json,
+        thinking_level = excluded.thinking_level,
+        extra_system_prompt = excluded.extra_system_prompt,
+        sort_order = excluded.sort_order
+    `);
+
+    const ensureBranchStmt = db.prepare(`
+      INSERT OR IGNORE INTO branches (bot_id, id, label, parent_branch_id, created_at, messages_json)
+      VALUES (?, ?, ?, ?, ?, '[]')
+    `);
+
+    const upsertBranchMsgStmt = db.prepare(`
+      INSERT INTO branches (bot_id, id, label, parent_branch_id, created_at, messages_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(bot_id, id) DO UPDATE SET
+        label = excluded.label,
+        parent_branch_id = excluded.parent_branch_id,
+        messages_json = excluded.messages_json
+    `);
+
+    const insertEventStmt = db.prepare(`
+      INSERT OR REPLACE INTO events (id, bot_id, branch_id, ts, kind, title, body, meta_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const pruneEventsStmt = db.prepare(`
+      DELETE FROM events
+      WHERE bot_id = ? AND branch_id = ?
+        AND id NOT IN (
+          SELECT id FROM events
+          WHERE bot_id = ? AND branch_id = ?
+          ORDER BY ts DESC, rowid DESC
+          LIMIT 300
+        )
+    `);
+
+    const touchSavedAtStmt = db.prepare(
+      "INSERT INTO meta (key, value, updated_at) VALUES ('saved_at', ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+    );
+
+    const now = Date.now();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      upsertBotStmt.run(
+        bot.role.id,
+        JSON.stringify(bot.role),
+        bot.activeBranchId,
+        bot.costUsd,
+        bot.inputTokens,
+        bot.outputTokens,
+        bot.guardrailBlocks,
+        bot.hasCustomModel ? 1 : 0,
+        JSON.stringify(safeProvider),
+        bot.thinkingLevel,
+        bot.extraSystemPrompt || "",
+        sortOrder,
+      );
+
+      for (const br of bot.branches) {
+        if (includeMessages && (!targetBranchIds || targetBranchIds.has(br.id))) {
+          const cleanMessages = stripImagePayloads(br.messages || []);
+          upsertBranchMsgStmt.run(
+            bot.role.id,
+            br.id,
+            br.label,
+            br.parentBranchId,
+            br.createdAt,
+            JSON.stringify(cleanMessages),
+          );
+        } else {
+          ensureBranchStmt.run(
+            bot.role.id,
+            br.id,
+            br.label,
+            br.parentBranchId,
+            br.createdAt,
+          );
+        }
+      }
+
+      const touchedBranches = new Set<string>();
+      for (const ev of eventsToAppend) {
+        insertEventStmt.run(
+          ev.id,
+          bot.role.id,
+          ev.branchId,
+          ev.ts,
+          ev.kind,
+          ev.title,
+          ev.body,
+          ev.meta ? JSON.stringify(ev.meta) : null,
+        );
+        touchedBranches.add(ev.branchId);
+      }
+
+      for (const brId of touchedBranches) {
+        pruneEventsStmt.run(bot.role.id, brId, bot.role.id, brId);
+      }
+
+      touchSavedAtStmt.run(String(now), now);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+
+    this.maybePeriodicCheckpoint();
+  }
+
+  public deleteBot(botId: string): void {
+    if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+    const db = this.ensureOpen();
+    db.prepare("DELETE FROM bots WHERE id = ?").run(botId);
+    this.maybePeriodicCheckpoint();
   }
 
   public saveDispatch(record: DispatchRecord): void {

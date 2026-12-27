@@ -26,11 +26,20 @@ export function checkPathFence(projectRoot: string, role: BotRole, targetPath: s
   const normRel = rel.replace(/^\.\//, "");
   const lowerRel = normRel.toLowerCase();
 
-  if (role.id !== "DIRECTOR" && (lowerRel === "render/approved" || lowerRel === "render/scene")) {
+  if (lowerRel === "render/approved") {
     return {
       ok: false,
       code: "PATH_FENCE_APPROVAL_LOCK",
-      reason: `[写路径围栏已拦截] 仅总控导演 + 人工审批门禁可修改 ${normRel}。`,
+      reason: `[写路径围栏已拦截] ${normRel} 为人工批渲放行门禁，禁止任何 Agent（含总控导演）自行写入，必须由人类操作员在控制台点击「批准批渲」或调用 /api/gate 放行。`,
+      details: { role: role.id, rel: normRel },
+    };
+  }
+
+  if (role.id !== "DIRECTOR" && role.id !== "ASM" && lowerRel === "render/scene") {
+    return {
+      ok: false,
+      code: "PATH_FENCE_APPROVAL_LOCK",
+      reason: `[写路径围栏已拦截] 仅总控导演（DIRECTOR）或总装技师（ASM）可修改 ${normRel}。`,
       details: { role: role.id, rel: normRel },
     };
   }
@@ -52,6 +61,69 @@ export function checkPathFence(projectRoot: string, role: BotRole, targetPath: s
   return { ok: true, code: "PATH_OK", reason: `允许 ${role.name} 写入：${normRel}`, details: { rel: normRel } };
 }
 
+const BLENDER_EXEC_TOKEN_RE =
+  /^(?:"[^"\r\n]*?(?:[\\/]|^)blender(?:\.exe)?"|'[^'\r\n]*?(?:[\\/]|^)blender(?:\.exe)?'|(?:[^\s"'|&;]+[\\/])?blender(?:\.exe)?)(?:\s|$)/i;
+
+function detectBlenderExecution(cmd: string): { invokesBlender: boolean; usesQueue: boolean } {
+  const usesQueue = /tools[\\/]+q\.py['"]?\s+(?:--[^\s]+\s+)*(cpu|gpu)\b/i.test(cmd);
+  if (usesQueue && /\s--\s+(?:"[^"\r\n]*?(?:[\\/]|^)blender(?:\.exe)?"|'[^'\r\n]*?(?:[\\/]|^)blender(?:\.exe)?'|(?:[^\s"'|&;]+[\\/])?blender(?:\.exe)?)(?:\s|$)/i.test(cmd)) {
+    return { invokesBlender: true, usesQueue: true };
+  }
+
+  // Strip benign `python -c "..."` snippets that merely mention "blender" in comments/prints,
+  // while STILL catching inline Python attempting subprocess/os.system/Popen launches of blender.
+  let inlineSpawnsBlender = false;
+  const withoutBenignPyInline = cmd.replace(
+    /\bpython(?:\d+(?:\.\d+)?)?(?:\.exe)?['"]?\s+(?:-[a-zA-Z]+\s+)*-c\s+("[\s\S]*?"|'[\s\S]*?')/gi,
+    (match, snippet) => {
+      if (/\b(subprocess|popen|os\.system|os\.spawn|startfile)\b/i.test(snippet) && /\bblender(?:\.exe)?\b/i.test(snippet)) {
+        inlineSpawnsBlender = true;
+        return match;
+      }
+      return "python -c <inline>";
+    },
+  );
+  if (inlineSpawnsBlender) {
+    return { invokesBlender: true, usesQueue };
+  }
+
+  // Split shell command into logical sub-commands while unwrapping PowerShell `-Command "..."`
+  let scanText = withoutBenignPyInline;
+  const psWrap = scanText.match(
+    /^(?:powershell|pwsh)(?:\.exe)?\s+(?:(?:-\w+(?:\s+\S+)?)\s+)*(?:-Command|-c)\s+["']([\s\S]+)["']$/i,
+  );
+  if (psWrap) {
+    scanText = psWrap[1];
+  }
+
+  const segments = scanText.split(/\s*(?:&&|\|\||;|\||\r?\n)\s*/);
+  for (const rawSeg of segments) {
+    let seg = rawSeg.trim();
+    if (!seg) continue;
+
+    // Strip leading wrappers like `& `, `call `, `cmd /c `, `start "" `, `env ... `
+    seg = seg
+      .replace(/^&\s+/, "")
+      .replace(/^cmd(?:\.exe)?\s+\/[ck]\s+["']?/i, "")
+      .replace(/^start\s+(?:""\s+|"[^"]*"\s+)?/i, "")
+      .replace(/^call\s+/i, "")
+      .replace(/^&\s+/, "")
+      .trim();
+
+    if (BLENDER_EXEC_TOKEN_RE.test(seg)) {
+      return { invokesBlender: true, usesQueue };
+    }
+    if (
+      /\b(subprocess|popen|os\.system|os\.spawn|startfile)\b/i.test(seg) &&
+      /\bblender(?:\.exe)?\b/i.test(seg)
+    ) {
+      return { invokesBlender: true, usesQueue };
+    }
+  }
+
+  return { invokesBlender: false, usesQueue };
+}
+
 /** HOOK 2: Code-Enforced Command Fence */
 export function checkCommandFence(role: BotRole, command: string): GuardrailResult {
   const cmd = command.trim();
@@ -66,9 +138,22 @@ export function checkCommandFence(role: BotRole, command: string): GuardrailResu
     };
   }
 
-  const invokesBlender = /(^|[;&|\s"'])blender(\.exe)?(\s|$|")/i.test(cmd);
+  // Block shell-level writes to render/APPROVED (must only be created by human operator via UI/API)
+  if (
+    /(?:>|>>|\b(?:set-content|add-content|out-file|new-item|touch|tee|copy|cp|move|mv|sc|ni)\b)[^;\n]*render[\\/]+approved\b/i.test(cmd) ||
+    /open\([^)]*render[\\/]+approved[^)]*['"][wa+]/i.test(cmd) ||
+    /write_(?:text|bytes)\([^)]*render[\\/]+approved/i.test(cmd)
+  ) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_APPROVAL_LOCK",
+      reason: `[命令围栏已拦截] render/APPROVED 为人工批渲放行门禁，禁止任何 Agent 通过 shell 写入，必须由人类操作员通过控制台「批准批渲」放行。`,
+      details: { role: role.id, command: cmd },
+    };
+  }
+
+  const { invokesBlender, usesQueue } = detectBlenderExecution(cmd);
   if (invokesBlender) {
-    const usesQueue = /tools[\\/]+q\.py\s+(cpu|gpu)\b/i.test(cmd);
     if (!usesQueue) {
       return {
         ok: false,
@@ -193,6 +278,31 @@ export interface CompletionGateOptions {
   /** Optional pre-dispatch mtime/size snapshot for `review/SCOREBOARD.md` */
   priorScoreMtimeMs?: number;
   priorScoreSize?: number;
+  /**
+   * Optional pre-dispatch mtime/size snapshots for deliverable files (relative posix paths,
+   * e.g. `publish/SHELL.blend`, `board/check/SHELL.txt`, `audio/mix.wav`, `audio/mix_spec.png`).
+   */
+  priorFileSnapshots?: Record<string, { mtimeMs: number; size: number }>;
+  /** True when the sub-bot produced empty text output in this turn (tightens staleness rejection). */
+  emptySubBotOutput?: boolean;
+}
+
+function fileChangedSinceDispatch(
+  projectRoot: string,
+  relPath: string,
+  options?: CompletionGateOptions,
+): boolean {
+  const abs = path.join(projectRoot, relPath);
+  if (!fs.existsSync(abs)) return false;
+  const st = fs.statSync(abs);
+  const prior = options?.priorFileSnapshots?.[relPath];
+  if (prior) {
+    if (st.mtimeMs !== prior.mtimeMs || st.size !== prior.size) return true;
+  }
+  if (typeof options?.minUpdatedAtMs === "number") {
+    return st.mtimeMs >= options.minUpdatedAtMs - 2000;
+  }
+  return true;
 }
 
 function extractCriticVerdict(markdown: string): string | null {
@@ -257,18 +367,46 @@ export function checkCompletionGate(
 
   if (role.requiredGate === "blender_check") {
     const failures: string[] = [];
+    const staleFailures: string[] = [];
     const reports: CheckAreaSummary[] = [];
+    let anyAreaUpdatedThisTurn = false;
+
     for (const area of role.areas) {
       const rep = parseCheckReport(projectRoot, area);
       reports.push(rep);
+      const blendRel = `publish/${area}.blend`;
+      const checkRel = `board/check/${area}.txt`;
+      const blendAbs = path.join(projectRoot, blendRel);
+      const checkAbs = path.join(projectRoot, checkRel);
+
       if (!rep.blendExists) {
-        failures.push(`${area}: 缺少 publish/${area}.blend`);
+        failures.push(`${area}: 缺少 ${blendRel}`);
       } else if (rep.status === "MISSING") {
-        failures.push(`${area}: 缺少 board/check/${area}.txt（请先运行 core/check.py -- ${area}）`);
+        failures.push(`${area}: 缺少 ${checkRel}（请先运行 core/check.py -- ${area}）`);
       } else if (rep.failCount > 0) {
-        failures.push(`${area}: board/check/${area}.txt 仍有 ${rep.failCount} 项 FAIL`);
+        failures.push(`${area}: ${checkRel} 仍有 ${rep.failCount} 项 FAIL`);
+      } else {
+        // Verify check report is NOT older than the published .blend
+        try {
+          const blendStat = fs.statSync(blendAbs);
+          const checkStat = fs.statSync(checkAbs);
+          if (checkStat.mtimeMs < blendStat.mtimeMs - 2000) {
+            staleFailures.push(
+              `${area}: ${checkRel} 过期（早于 ${blendRel} 修改时间），请重新运行 core/check.py -- ${area}`,
+            );
+          }
+        } catch {
+          // ignore stat race
+        }
+        if (
+          fileChangedSinceDispatch(projectRoot, blendRel, options) ||
+          fileChangedSinceDispatch(projectRoot, checkRel, options)
+        ) {
+          anyAreaUpdatedThisTurn = true;
+        }
       }
     }
+
     if (failures.length > 0) {
       return {
         ok: false,
@@ -277,6 +415,31 @@ export function checkCompletionGate(
         details: { failures, reports },
       };
     }
+
+    if (staleFailures.length > 0) {
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_STALE",
+        reason: `[完工门禁打回 · 体检报告过期] ${role.name} (${role.id})：${staleFailures.join("；")}`,
+        details: { stale: true, failures: staleFailures, reports },
+      };
+    }
+
+    if (
+      role.areas.length > 0 &&
+      typeof options?.minUpdatedAtMs === "number" &&
+      options?.emptySubBotOutput === true &&
+      !anyAreaUpdatedThisTurn
+    ) {
+      const msg = `${role.areas.join("、")} 的 .blend 与体检报告在本轮均未更新且子 Bot 无任何文本输出，拒绝将旧产物当作本轮通过`;
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_STALE",
+        reason: `[完工门禁打回 · 陈旧空跑交付] ${msg}`,
+        details: { stale: true, failures: [msg], reports },
+      };
+    }
+
     return {
       ok: true,
       code: "COMPLETION_GATE_PASSED",
@@ -299,6 +462,38 @@ export function checkCompletionGate(
         details: { failures },
       };
     }
+
+    try {
+      const wavStat = fs.statSync(wav);
+      const specStat = fs.statSync(spec);
+      if (specStat.mtimeMs < wavStat.mtimeMs - 2000) {
+        const msg = "audio/mix_spec.png 过期（早于 audio/mix.wav 修改时间），请重新运行 audio/check.py";
+        return {
+          ok: false,
+          code: "COMPLETION_GATE_STALE",
+          reason: `[完工门禁打回 · 频谱盲审过期] ${msg}`,
+          details: { stale: true, failures: [msg] },
+        };
+      }
+    } catch {
+      // ignore stat race
+    }
+
+    if (
+      typeof options?.minUpdatedAtMs === "number" &&
+      options?.emptySubBotOutput === true &&
+      !fileChangedSinceDispatch(projectRoot, "audio/mix.wav", options) &&
+      !fileChangedSinceDispatch(projectRoot, "audio/mix_spec.png", options)
+    ) {
+      const msg = "audio/mix.wav 与 audio/mix_spec.png 在本轮均未更新且子 Bot 无任何文本输出，拒绝将旧产物当作本轮通过";
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_STALE",
+        reason: `[完工门禁打回 · 陈旧空跑交付] ${msg}`,
+        details: { stale: true, failures: [msg] },
+      };
+    }
+
     return { ok: true, code: "COMPLETION_GATE_PASSED", reason: "声音设计（SOUND）已通过 audio/mix.wav 与频谱图门禁。" };
   }
 

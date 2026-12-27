@@ -12,10 +12,14 @@ import {
 import {
   Type,
   completeSimple,
+  createAssistantMessageEventStream,
   getEnvApiKey,
   getModels,
   getProviders,
   streamSimple,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type AssistantMessageEventStream,
   type ImageContent,
   type Model,
 } from "@mariozechner/pi-ai";
@@ -80,6 +84,10 @@ export const DISPATCH_SUMMARY_MAX_CHARS = 4000;
 export const IMAGE_COMPRESS_THRESHOLD_BYTES = 300 * 1024;
 export const DEFAULT_MAX_CONCURRENT_DISPATCHES = 3;
 export const MAX_ALLOWED_CONCURRENT_DISPATCHES = 12;
+export const DEFAULT_MAX_TOOL_CALLS_PER_TURN = 80;
+export const DIRECTOR_MAX_TOOL_CALLS_PER_TURN = 140;
+export const MAX_CONSECUTIVE_SAME_READ = 3;
+export const ACTIVE_TURN_MAX_LIVE_IMAGES = 3;
 
 /**
  * Apply a literal text edit with Windows CRLF/LF tolerance, safe `$` handling
@@ -331,6 +339,213 @@ function isRateLimitMessage(msg: string): boolean {
   );
 }
 
+const NON_RETRYABLE_ERROR_RE =
+  /\b(400|401|403|404|422|451)\b|invalid\s+api\s+key|incorrect\s+api\s+key|authentication\s+fail|content\s+you\s+provided|content[_\s-]*filter|content[_\s-]*blocked|aborted/i;
+const TRANSIENT_ERROR_RE =
+  /\b(429|502|503|504|529)\b|rate[\s_-]*limit|tpm\s+reached|concurrency\s+reached|too\s+many\s+requests|throttl|overloaded|service\s+unavailable|bad\s+gateway|gateway\s+timeout|terminated|econnreset|etimedout|epipe|eai_again|socket\s+hang\s+up|fetch\s+failed|network\s+error|限流/i;
+
+export function isTransientRetryableError(message: string): boolean {
+  const s = String(message || "").trim();
+  if (!s) return false;
+  if (NON_RETRYABLE_ERROR_RE.test(s)) return false;
+  return TRANSIENT_ERROR_RE.test(s);
+}
+
+export function parseRetryAfterMs(message: string): number | null {
+  const m = String(message || "").match(/retry[\s_-]*after[:\s=]+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/i);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const unit = (m[2] || "s").toLowerCase();
+  const ms = unit === "ms" ? val : val * 1000;
+  return Math.max(200, Math.min(30_000, Math.round(ms)));
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, Math.max(0, ms));
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function makeSyntheticErrorMessage(
+  model: { api?: any; provider?: any; id?: string },
+  reason: "error" | "aborted",
+  errorMessage: string,
+): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: (model.api || "openai-completions") as any,
+    provider: (model.provider || "unknown") as any,
+    model: String(model.id || "unknown"),
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: reason,
+    errorMessage,
+    timestamp: Date.now(),
+  };
+}
+
+/**
+ * Wraps a Pi `AssistantMessageEventStream` factory with bounded exponential backoff retry
+ * on transient HTTP 429 (concurrency/TPM), 502/503/529, and socket drop (`terminated`) errors
+ * that fail BEFORE any content/toolCall tokens have been streamed.
+ * Strictly preserves Pi's `StreamFn` contract (never throws; emits protocol `done` or `error`).
+ */
+export function createRetryingStream(
+  invokeAttempt: (attempt: number) => Promise<AssistantMessageEventStream> | AssistantMessageEventStream,
+  options?: {
+    model?: { api?: any; provider?: any; id?: string };
+    maxRetries?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+    signal?: AbortSignal;
+    onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; error: string }) => void;
+  },
+): AssistantMessageEventStream {
+  const outer = createAssistantMessageEventStream();
+  const maxRetries = Math.max(0, Math.min(5, Math.floor(options?.maxRetries ?? 3)));
+  const baseDelayMs = Math.max(5, Math.floor(options?.baseDelayMs ?? 1500));
+  const maxDelayMs = Math.max(baseDelayMs, Math.floor(options?.maxDelayMs ?? 15_000));
+  const signal = options?.signal;
+  const fallbackModel = options?.model || {};
+
+  (async () => {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        const msg = makeSyntheticErrorMessage(fallbackModel, "aborted", "Request aborted");
+        outer.push({ type: "error", reason: "aborted", error: msg });
+        outer.end(msg);
+        return;
+      }
+
+      let inner: AssistantMessageEventStream;
+      try {
+        inner = await invokeAttempt(attempt);
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        if (attempt < maxRetries && !signal?.aborted && isTransientRetryableError(errText)) {
+          const parsedDelay = parseRetryAfterMs(errText);
+          const jitter = 0.85 + Math.random() * 0.3;
+          const delayMs = Math.min(
+            maxDelayMs,
+            parsedDelay ?? Math.round(baseDelayMs * Math.pow(2, attempt) * jitter),
+          );
+          options?.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs, error: errText });
+          const keptGoing = await sleepAbortable(delayMs, signal);
+          if (!keptGoing) {
+            const msg = makeSyntheticErrorMessage(fallbackModel, "aborted", "Request aborted during retry backoff");
+            outer.push({ type: "error", reason: "aborted", error: msg });
+            outer.end(msg);
+            return;
+          }
+          continue;
+        }
+        const msg = makeSyntheticErrorMessage(fallbackModel, "error", errText);
+        outer.push({ type: "error", reason: "error", error: msg });
+        outer.end(msg);
+        return;
+      }
+
+      let emittedContent = false;
+      const preBuffer: AssistantMessageEvent[] = [];
+      let retryErrorMsg: string | null = null;
+
+      try {
+        for await (const ev of inner) {
+          if (ev.type === "start" && !emittedContent) {
+            preBuffer.push(ev);
+            continue;
+          }
+
+          if (ev.type === "error") {
+            const errText = String(ev.error?.errorMessage || "");
+            if (
+              !emittedContent &&
+              ev.reason === "error" &&
+              attempt < maxRetries &&
+              !signal?.aborted &&
+              isTransientRetryableError(errText)
+            ) {
+              retryErrorMsg = errText;
+              break;
+            }
+            for (const buffered of preBuffer) outer.push(buffered);
+            preBuffer.length = 0;
+            outer.push(ev);
+            outer.end(ev.error);
+            return;
+          }
+
+          if (!emittedContent) {
+            emittedContent = true;
+            for (const buffered of preBuffer) outer.push(buffered);
+            preBuffer.length = 0;
+          }
+          outer.push(ev);
+          if (ev.type === "done") {
+            outer.end(ev.message);
+            return;
+          }
+        }
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        if (!emittedContent && attempt < maxRetries && !signal?.aborted && isTransientRetryableError(errText)) {
+          retryErrorMsg = errText;
+        } else {
+          for (const buffered of preBuffer) outer.push(buffered);
+          const msg = makeSyntheticErrorMessage(fallbackModel, "error", errText);
+          outer.push({ type: "error", reason: "error", error: msg });
+          outer.end(msg);
+          return;
+        }
+      }
+
+      if (retryErrorMsg !== null) {
+        const parsedDelay = parseRetryAfterMs(retryErrorMsg);
+        const jitter = 0.85 + Math.random() * 0.3;
+        const delayMs = Math.min(
+          maxDelayMs,
+          parsedDelay ?? Math.round(baseDelayMs * Math.pow(2, attempt) * jitter),
+        );
+        options?.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs, error: retryErrorMsg });
+        const keptGoing = await sleepAbortable(delayMs, signal);
+        if (!keptGoing) {
+          const msg = makeSyntheticErrorMessage(fallbackModel, "aborted", "Request aborted during retry backoff");
+          outer.push({ type: "error", reason: "aborted", error: msg });
+          outer.end(msg);
+          return;
+        }
+        continue;
+      }
+
+      // Inner stream closed cleanly without done/error (defensive fallback)
+      const finalMsg = await inner.result().catch(() =>
+        makeSyntheticErrorMessage(fallbackModel, "error", "Upstream stream ended unexpectedly"),
+      );
+      outer.end(finalMsg);
+      return;
+    }
+  })();
+
+  return outer;
+}
+
 export interface BotRuntimeState {
   role: BotRole;
   status: BotRuntimeStatus;
@@ -339,6 +554,8 @@ export interface BotRuntimeState {
   agent: Agent | null;
   pendingAgentRebuild: boolean;
   emptyTurnRecoveries: number;
+  turnToolCallCount: number;
+  consecutiveReadCounts: Map<string, number>;
   workingStartedAt: number | null;
   liveToolName: string | null;
   liveActivity: string;
@@ -376,6 +593,8 @@ export interface HarnessRuntimeOptions {
   packId?: string;
   preset?: CrewPresetId;
   maxConcurrentDispatches?: number;
+  /** Optional override for per-turn tool-call circuit breaker (default 80 sub-bot / 140 director). */
+  maxToolCallsPerTurn?: number;
   /** Optional hook used by tests to run sub-bot turns deterministically without a live LLM API key. */
   subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
   /** Optional hook used by tests to simulate per-key API concurrency limits without live network calls. */
@@ -697,6 +916,7 @@ const MAX_LLM_HISTORY_CHARS = 240_000;
 const RECENT_FULL_TAIL_MESSAGES = 18;
 const RECENT_THINKING_KEEP_MESSAGES = 6;
 const OLD_TOOL_RESULT_MAX_CHARS = 2000;
+const ACTIVE_TURN_OLD_TOOL_RESULT_MAX_CHARS = 4000;
 const LEAKED_XML_TOOL_RE = /<tool_call\b|<\/tool_call|<function\s*=|<invoke\b/i;
 const CONTENT_FILTER_ERROR_RE =
   /\b451\b|content\s+you\s+provided|content[_\s-]*filter|content[_\s-]*blocked|outputted\s+is\s+blocked|safety[_\s-]*filter|敏感内容|违规内容/i;
@@ -804,8 +1024,9 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     cleaned.push(noDeadAssistant[i]);
   }
 
-  // Locate the start of the active user turn so prior-turn images can be unloaded safely
-  // without ever touching images read inside the currently executing turn.
+  // Locate the start of the active user turn so prior-turn images can be unloaded safely,
+  // and identify the latest image messages inside the active turn so long multi-image turns
+  // never resend 20+ base64 images on every subsequent tool step (preventing TPM 429 explosions).
   let activeTurnUserIdx = -1;
   for (let i = cleaned.length - 1; i >= 0; i--) {
     if ((cleaned[i] as any)?.role === "user") {
@@ -814,32 +1035,84 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     }
   }
 
+  const activeImageIndices: number[] = [];
+  const lastTextReadIdxByPath = new Map<string, number>();
+  for (let i = 0; i < cleaned.length; i++) {
+    const m = cleaned[i] as any;
+    const hasImg =
+      (m?.role === "toolResult" || m?.role === "user") &&
+      Array.isArray(m.content) &&
+      m.content.some((b: any) => b?.type === "image");
+    if (hasImg && (activeTurnUserIdx < 0 || i >= activeTurnUserIdx)) {
+      activeImageIndices.push(i);
+    }
+    if (
+      m?.role === "toolResult" &&
+      m?.toolName === "read" &&
+      !m?.isError &&
+      !hasImg &&
+      typeof m?.details?.path === "string" &&
+      m.details.path.trim()
+    ) {
+      const normKey = m.details.path.trim().replace(/\\/g, "/").toLowerCase();
+      lastTextReadIdxByPath.set(normKey, i);
+    }
+  }
+  const keepActiveImageSet = new Set(activeImageIndices.slice(-ACTIVE_TURN_MAX_LIVE_IMAGES));
+
   const totalLen = cleaned.length;
   const slimmed: AgentMessage[] = cleaned.map((raw, idx) => {
     const distFromEnd = totalLen - 1 - idx;
     const m = raw as any;
+    const isPriorTurn = activeTurnUserIdx > 0 && idx < activeTurnUserIdx;
 
-    // 3. Unload stale inline image base64 payloads from COMPLETED prior turns (`idx < activeTurnUserIdx`).
-    // Prevents multimodal token bloat AND stops a single 451-flagged reference photo from permanently
-    // poisoning every subsequent dispatch on the same branch!
+    // 3. Unload inline image base64 payloads from:
+    //    (a) ALL completed prior turns (`idx < activeTurnUserIdx`) -> prevents cross-turn 451 poisoning;
+    //    (b) Older images inside a long active turn beyond the latest ACTIVE_TURN_MAX_LIVE_IMAGES -> prevents TPM blowup!
     if (
-      activeTurnUserIdx > 0 &&
-      idx < activeTurnUserIdx &&
       (m?.role === "toolResult" || m?.role === "user") &&
       Array.isArray(m.content) &&
-      m.content.some((b: any) => b?.type === "image")
+      m.content.some((b: any) => b?.type === "image") &&
+      (isPriorTurn || !keepActiveImageSet.has(idx))
     ) {
       const pathHint = typeof m?.details?.path === "string" ? m.details.path : "";
+      const prefix = isPriorTurn ? "历史图片载荷已自动卸载" : "本轮较早图片载荷已自动卸载";
       const nextContent = m.content.map((b: any) => {
         if (b?.type === "image") {
           return {
             type: "text",
-            text: `[历史图片载荷已自动卸载：${pathHint || b.mimeType || "image"}；如需再次查看请重新调用 read()]`,
+            text: `[${prefix}：${pathHint || b.mimeType || "image"}；如需再次查看请重新调用 read()]`,
           };
         }
         return b;
       });
       return { ...m, content: nextContent };
+    }
+
+    // 4. Deduplicate superseded text `read(path)` results when a newer successful `read()` of the
+    //    exact same path already exists later in the conversation.
+    if (
+      m?.role === "toolResult" &&
+      m?.toolName === "read" &&
+      !m?.isError &&
+      typeof m?.details?.path === "string" &&
+      m.details.path.trim() &&
+      Array.isArray(m.content) &&
+      !m.content.some((b: any) => b?.type === "image")
+    ) {
+      const normKey = m.details.path.trim().replace(/\\/g, "/").toLowerCase();
+      const latestIdx = lastTextReadIdxByPath.get(normKey);
+      if (latestIdx !== undefined && idx < latestIdx) {
+        return {
+          ...m,
+          content: [
+            {
+              type: "text",
+              text: `[重复读取去重：${m.details.path} 的较新内容已在后续 read() 中提供，此处省略旧副本以节省上下文]`,
+            },
+          ],
+        };
+      }
     }
 
     if (m?.role === "assistant" && Array.isArray(m.content) && distFromEnd >= RECENT_THINKING_KEEP_MESSAGES) {
@@ -850,12 +1123,15 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     }
 
     if (m?.role === "toolResult" && Array.isArray(m.content) && distFromEnd >= RECENT_FULL_TAIL_MESSAGES) {
+      const maxChars = isPriorTurn ? OLD_TOOL_RESULT_MAX_CHARS : ACTIVE_TURN_OLD_TOOL_RESULT_MAX_CHARS;
+      const headLen = isPriorTurn ? 600 : 1200;
+      const tailLen = isPriorTurn ? 360 : 600;
       let changed = false;
       const nextContent = m.content.map((b: any) => {
-        if (b?.type === "text" && typeof b.text === "string" && b.text.length > OLD_TOOL_RESULT_MAX_CHARS) {
+        if (b?.type === "text" && typeof b.text === "string" && b.text.length > maxChars) {
           changed = true;
-          const head = b.text.slice(0, 600);
-          const tail = b.text.slice(-360);
+          const head = b.text.slice(0, headLen);
+          const tail = b.text.slice(-tailLen);
           return {
             ...b,
             text: `${head}\n\n[...历史工具输出共 ${b.text.length} 字符，已自动折叠以保持上下文精炼...]\n\n${tail}`,
@@ -972,6 +1248,59 @@ function extractLastAssistantText(messages: AgentMessage[], fromIndex: number): 
   return "";
 }
 
+export interface TurnLoopState {
+  turnToolCallCount: number;
+  consecutiveReadCounts: Map<string, number>;
+}
+
+/**
+ * Per-turn runaway loop guard enforced inside `beforeToolCall`:
+ *  1. Hard cap on total tool calls per turn (prevents 300-2999 step runaway loops);
+ *  2. Consecutive same-file `read()` loop blocker (resets whenever `write`, `edit`, or `bash` runs).
+ */
+export function evaluateTurnLoopGuard(
+  state: TurnLoopState,
+  toolName: string,
+  args: Record<string, any>,
+  maxToolCalls: number,
+  maxConsecutiveSameRead = MAX_CONSECUTIVE_SAME_READ,
+): GuardrailResult {
+  state.turnToolCallCount += 1;
+  if (state.turnToolCallCount > maxToolCalls) {
+    return {
+      ok: false,
+      code: "TURN_STEP_LIMIT_EXCEEDED",
+      reason:
+        `[单轮步数熔断已触发] 本轮已超过最大工具调用上限（${maxToolCalls} 次），` +
+        `禁止继续循环调用工具。请立即汇总已完成项、阻塞项与下一步建议并结束本轮回复。`,
+      details: { count: state.turnToolCallCount, limit: maxToolCalls, tool: toolName },
+    };
+  }
+
+  if (toolName === "write" || toolName === "edit" || toolName === "bash") {
+    state.consecutiveReadCounts.clear();
+  } else if (toolName === "read") {
+    const rawPath = String(args?.path || "").trim();
+    if (rawPath) {
+      const normKey = rawPath.replace(/\\/g, "/").toLowerCase();
+      const nextCount = (state.consecutiveReadCounts.get(normKey) || 0) + 1;
+      state.consecutiveReadCounts.set(normKey, nextCount);
+      if (nextCount > maxConsecutiveSameRead) {
+        return {
+          ok: false,
+          code: "DUPLICATE_READ_LOOP",
+          reason:
+            `[防死循环拦截] 本轮内未修改文件或执行命令的情况下，已连续读取 "${rawPath}" ${nextCount} 次` +
+            `（上限 ${maxConsecutiveSameRead} 次）。请直接基于上下文中已有内容继续修改或执行命令，避免重复消耗 Token。`,
+          details: { path: rawPath, count: nextCount, limit: maxConsecutiveSameRead },
+        };
+      }
+    }
+  }
+
+  return { ok: true, code: "TURN_LOOP_OK", reason: "OK" };
+}
+
 export class CinemaHarnessRuntime {
   public projectRoot: string;
   public bots = new Map<string, BotRuntimeState>();
@@ -999,10 +1328,15 @@ export class CinemaHarnessRuntime {
   private activeDispatchIds = new Set<string>();
   private queuedDispatches = new Map<string, { botId: string; botName: string; queuedAt: number }>();
   private maxConcurrentDispatches: number;
+  private maxToolCallsPerTurnOverride?: number;
   private dispatchSemaphore: AsyncSemaphore;
   private providerSemaphores = new Map<string, AsyncSemaphore>();
   private directorDispatchCount = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private dbBootstrapped = false;
+  private dirtyMeta = false;
+  private dirtyMessageBots = new Set<string>();
+  private pendingEventsByBot = new Map<string, ConsoleEvent[]>();
 
   constructor(projectRoot: string, options: HarnessRuntimeOptions = {}) {
     this.projectRoot = projectRoot && projectRoot.trim() ? path.resolve(projectRoot) : "";
@@ -1013,6 +1347,13 @@ export class CinemaHarnessRuntime {
     this.syncGlobalPrefs = options.syncGlobalPrefs === true;
     this.subBotExecutor = options.subBotExecutor;
     this.concurrencyProbeExecutor = options.concurrencyProbeExecutor;
+    if (
+      typeof options.maxToolCallsPerTurn === "number" &&
+      Number.isFinite(options.maxToolCallsPerTurn) &&
+      options.maxToolCallsPerTurn >= 1
+    ) {
+      this.maxToolCallsPerTurnOverride = Math.round(options.maxToolCallsPerTurn);
+    }
     this.maxConcurrentDispatches = Math.max(
       1,
       Math.min(
@@ -1305,6 +1646,8 @@ export class CinemaHarnessRuntime {
       agent: null,
       pendingAgentRebuild: false,
       emptyTurnRecoveries: 0,
+      turnToolCallCount: 0,
+      consecutiveReadCounts: new Map<string, number>(),
       workingStartedAt: null,
       liveToolName: null,
       liveActivity: "",
@@ -1378,6 +1721,10 @@ export class CinemaHarnessRuntime {
     this.pendingDispatches.clear();
     this.activeDispatchIds.clear();
     this.queuedDispatches.clear();
+    this.dbBootstrapped = false;
+    this.dirtyMeta = false;
+    this.dirtyMessageBots.clear();
+    this.pendingEventsByBot.clear();
 
     if (!this.projectRoot || !fs.existsSync(this.projectRoot)) return;
 
@@ -1385,6 +1732,9 @@ export class CinemaHarnessRuntime {
     const persisted = this.store.loadState(this.persistEnabled);
     if (persisted) {
       this.hydratePersistedState(persisted);
+      if (fs.existsSync(this.store.dbPath)) {
+        this.dbBootstrapped = true;
+      }
     }
 
     for (const rec of this.store.listDispatches(50)) {
@@ -1502,6 +1852,8 @@ export class CinemaHarnessRuntime {
         agent: null,
         pendingAgentRebuild: false,
         emptyTurnRecoveries: 0,
+        turnToolCallCount: 0,
+        consecutiveReadCounts: new Map<string, number>(),
         workingStartedAt: null,
         liveToolName: null,
         liveActivity: "",
@@ -1528,6 +1880,38 @@ export class CinemaHarnessRuntime {
     }
   }
 
+  private buildBotSnapshot(b: BotRuntimeState) {
+    return {
+      role: structuredClone(b.role),
+      activeBranchId: b.activeBranchId,
+      branches: Array.from(b.branches.values()).map((br) => ({
+        id: br.id,
+        label: br.label,
+        parentBranchId: br.parentBranchId,
+        createdAt: br.createdAt,
+        messages: stripImagePayloads(br.messages),
+        events: br.events.slice(-300),
+      })),
+      costUsd: b.costUsd,
+      inputTokens: b.inputTokens,
+      outputTokens: b.outputTokens,
+      guardrailBlocks: b.guardrailBlocks,
+      hasCustomModel: b.hasCustomModel,
+      providerConfig: stripApiKey(b.providerConfig),
+      thinkingLevel: b.thinkingLevel,
+      extraSystemPrompt: b.extraSystemPrompt,
+    };
+  }
+
+  private getBotSortOrder(botId: string): number {
+    let idx = 0;
+    for (const key of this.bots.keys()) {
+      if (key === botId) return idx;
+      idx += 1;
+    }
+    return idx;
+  }
+
   public buildPersistedState(): PersistedHarnessState {
     return {
       schemaVersion: 1,
@@ -1539,26 +1923,7 @@ export class CinemaHarnessRuntime {
         fast: stripApiKey(this.globalConfig.fast),
       },
       providerProfiles: Array.from(this.providerProfiles.values()),
-      bots: Array.from(this.bots.values()).map((b) => ({
-        role: structuredClone(b.role),
-        activeBranchId: b.activeBranchId,
-        branches: Array.from(b.branches.values()).map((br) => ({
-          id: br.id,
-          label: br.label,
-          parentBranchId: br.parentBranchId,
-          createdAt: br.createdAt,
-          messages: stripImagePayloads(br.messages),
-          events: br.events.slice(-300),
-        })),
-        costUsd: b.costUsd,
-        inputTokens: b.inputTokens,
-        outputTokens: b.outputTokens,
-        guardrailBlocks: b.guardrailBlocks,
-        hasCustomModel: b.hasCustomModel,
-        providerConfig: stripApiKey(b.providerConfig),
-        thinkingLevel: b.thinkingLevel,
-        extraSystemPrompt: b.extraSystemPrompt,
-      })),
+      bots: Array.from(this.bots.values()).map((b) => this.buildBotSnapshot(b)),
     };
   }
 
@@ -1567,25 +1932,83 @@ export class CinemaHarnessRuntime {
     if (!this.store) this.store = new SqliteHarnessStore(this.projectRoot);
     try {
       this.store.saveState(this.buildPersistedState());
+      this.dbBootstrapped = true;
+      this.dirtyMeta = false;
+      this.dirtyMessageBots.clear();
+      this.pendingEventsByBot.clear();
     } catch {
       // avoid crashing runtime on transient disk lock
     }
   }
 
-  private schedulePersist(): void {
+  /**
+   * Flush only dirty metadata, single-bot message snapshots, and newly appended events
+   * incrementally into SQLite without deleting or rewriting untouched bots/branches.
+   */
+  public flushDirtyPersist(): void {
+    if (!this.persistEnabled || !this.projectRoot || !fs.existsSync(this.projectRoot)) return;
+    if (!this.store) this.store = new SqliteHarnessStore(this.projectRoot);
+
+    if (!this.dbBootstrapped || !fs.existsSync(this.store.dbPath)) {
+      this.persistNow();
+      return;
+    }
+
+    try {
+      if (this.dirtyMeta) {
+        this.store.saveMeta({
+          schemaVersion: 1,
+          savedAt: Date.now(),
+          activePreset: this.activePreset,
+          maxConcurrentDispatches: this.maxConcurrentDispatches,
+          globalConfig: {
+            high: stripApiKey(this.globalConfig.high),
+            fast: stripApiKey(this.globalConfig.fast),
+          },
+          providerProfiles: Array.from(this.providerProfiles.values()),
+        });
+        this.dirtyMeta = false;
+      }
+
+      const touchedBotIds = new Set<string>([
+        ...this.dirtyMessageBots,
+        ...this.pendingEventsByBot.keys(),
+      ]);
+
+      for (const botId of touchedBotIds) {
+        const bot = this.bots.get(botId);
+        const includeMessages = this.dirtyMessageBots.has(botId);
+        const eventsToAppend = this.pendingEventsByBot.get(botId) || [];
+        this.dirtyMessageBots.delete(botId);
+        this.pendingEventsByBot.delete(botId);
+        if (!bot) continue;
+        this.store.saveBotIncremental(this.buildBotSnapshot(bot), this.getBotSortOrder(botId), {
+          includeMessages,
+          eventsToAppend,
+        });
+      }
+    } catch {
+      // avoid crashing runtime on transient disk lock
+    }
+  }
+
+  private schedulePersist(botIdForMessages?: string): void {
     if (!this.persistEnabled || !this.projectRoot) return;
+    if (botIdForMessages) {
+      this.dirtyMessageBots.add(botIdForMessages);
+    }
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      this.persistNow();
-    }, 150);
+      this.flushDirtyPersist();
+    }, 400);
   }
 
   public setProjectRoot(newRoot: string): void {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
-      this.persistNow();
+      this.flushDirtyPersist();
     }
     this.projectRoot = newRoot && newRoot.trim() ? path.resolve(newRoot) : "";
     this.initRoster();
@@ -1616,7 +2039,8 @@ export class CinemaHarnessRuntime {
 
     const role = createCustomBuilderRole({ ...input, id: cleanId, areas: cleanAreas });
     this.bots.set(role.id, this.createBotState(role));
-    this.persistNow();
+    this.dirtyMessageBots.add(role.id);
+    this.flushDirtyPersist();
     this.emit("roster_updated", this.getRosterSummary());
     return { ok: true, role };
   }
@@ -1636,7 +2060,17 @@ export class CinemaHarnessRuntime {
       }
     }
     this.bots.delete(id);
-    this.persistNow();
+    this.dirtyMessageBots.delete(id);
+    this.pendingEventsByBot.delete(id);
+    if (this.persistEnabled && this.store && this.dbBootstrapped) {
+      try {
+        this.store.deleteBot(id);
+      } catch {
+        // ignore transient delete lock
+      }
+    } else {
+      this.flushDirtyPersist();
+    }
     this.emit("roster_updated", this.getRosterSummary());
     return { ok: true };
   }
@@ -1680,7 +2114,15 @@ export class CinemaHarnessRuntime {
       this.refreshBotsForProvider(nextCfg.provider.trim());
     }
 
-    this.persistNow();
+    this.dirtyMeta = true;
+    if (options?.applyToBots) {
+      for (const bot of this.bots.values()) {
+        if (bot.role.modelTier === tier) {
+          this.pendingEventsByBot.set(bot.role.id, this.pendingEventsByBot.get(bot.role.id) || []);
+        }
+      }
+    }
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -1698,8 +2140,10 @@ export class CinemaHarnessRuntime {
         bot.lastError = null;
       }
       this.savedBotEndpoints.set(bot.role.id.toUpperCase(), stripApiKey(bot.providerConfig));
+      this.pendingEventsByBot.set(bot.role.id, this.pendingEventsByBot.get(bot.role.id) || []);
     }
-    this.persistNow();
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -1765,7 +2209,8 @@ export class CinemaHarnessRuntime {
     }
 
     this.refreshBotsForProvider(id);
-    this.persistNow();
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -1783,7 +2228,8 @@ export class CinemaHarnessRuntime {
       this.providerProfiles.delete(cleanId);
     }
     this.refreshBotsForProvider(cleanId);
-    this.persistNow();
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -2122,7 +2568,8 @@ export class CinemaHarnessRuntime {
       }
     }
 
-    this.persistNow();
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("state_dirty", { source: "concurrency_updated" });
@@ -2478,7 +2925,8 @@ export class CinemaHarnessRuntime {
         `写路径白名单（${bot.role.allowedWritePrefixes.length} 项）：${bot.role.allowedWritePrefixes.join("、")}` +
         (bot.extraSystemPrompt.trim() ? `\n附加约束提示词：已启用（${bot.extraSystemPrompt.trim().length} 字）` : ""),
     });
-    this.persistNow();
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -2508,7 +2956,7 @@ export class CinemaHarnessRuntime {
       title: `已恢复「${bot.role.name}」初始默认配置`,
       body: `已重置为初始默认档位模型（${bot.providerConfig.provider}/${bot.providerConfig.modelId}）、默认写路径白名单与预算上限（$${bot.role.budgetUsd.toFixed(2)}）。`,
     });
-    this.persistNow();
+    this.flushDirtyPersist();
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
@@ -2569,6 +3017,9 @@ export class CinemaHarnessRuntime {
     };
     branch.events.push(ev);
     if (branch.events.length > 300) branch.events.shift();
+    const pending = this.pendingEventsByBot.get(bot.role.id) || [];
+    pending.push(ev);
+    this.pendingEventsByBot.set(bot.role.id, pending);
     this.emit("console_event", ev);
     this.schedulePersist();
     return ev;
@@ -2691,7 +3142,8 @@ export class CinemaHarnessRuntime {
       title: `会话树分叉 -> ${branch.label}`,
       body: `已从 "${curr.label}" 分叉（保留 ${curr.messages.length} 条 Pi 上下文消息，可放心独立试错）。`,
     });
-    this.persistNow();
+    this.dirtyMessageBots.add(bot.role.id);
+    this.flushDirtyPersist();
     this.emit("roster_updated", this.getRosterSummary());
     return branch;
   }
@@ -2701,7 +3153,8 @@ export class CinemaHarnessRuntime {
     if (!bot || !bot.branches.has(branchId)) return false;
     bot.activeBranchId = branchId;
     bot.agent = null;
-    this.persistNow();
+    this.pendingEventsByBot.set(bot.role.id, this.pendingEventsByBot.get(bot.role.id) || []);
+    this.flushDirtyPersist();
     this.emit("roster_updated", this.getRosterSummary());
     return true;
   }
@@ -2819,17 +3272,32 @@ export class CinemaHarnessRuntime {
       const dispatchTurnStartedAt = Date.now();
       let priorScoreMtimeMs: number | undefined;
       let priorScoreSize: number | undefined;
-      if (this.projectRoot && targetBot.role.requiredGate === "critic_verdict") {
-        const scorePath = path.join(this.projectRoot, "review", "SCOREBOARD.md");
-        if (fs.existsSync(scorePath)) {
-          try {
-            const st = fs.statSync(scorePath);
-            priorScoreMtimeMs = st.mtimeMs;
-            priorScoreSize = st.size;
-          } catch {
-            // ignore stat race
-          }
+      const priorFileSnapshots: Record<string, { mtimeMs: number; size: number }> = {};
+      const snapshotRel = (relPath: string) => {
+        if (!this.projectRoot) return;
+        const abs = path.join(this.projectRoot, relPath);
+        if (!fs.existsSync(abs)) return;
+        try {
+          const st = fs.statSync(abs);
+          priorFileSnapshots[relPath] = { mtimeMs: st.mtimeMs, size: st.size };
+        } catch {
+          // ignore stat race
         }
+      };
+      if (this.projectRoot && targetBot.role.requiredGate === "critic_verdict") {
+        snapshotRel("review/SCOREBOARD.md");
+        if (priorFileSnapshots["review/SCOREBOARD.md"]) {
+          priorScoreMtimeMs = priorFileSnapshots["review/SCOREBOARD.md"].mtimeMs;
+          priorScoreSize = priorFileSnapshots["review/SCOREBOARD.md"].size;
+        }
+      } else if (this.projectRoot && targetBot.role.requiredGate === "blender_check") {
+        for (const area of targetBot.role.areas) {
+          snapshotRel(`publish/${area}.blend`);
+          snapshotRel(`board/check/${area}.txt`);
+        }
+      } else if (this.projectRoot && targetBot.role.requiredGate === "audio_check") {
+        snapshotRel("audio/mix.wav");
+        snapshotRel("audio/mix_spec.png");
       }
       const outputs: string[] = [];
       let attempts = 0;
@@ -2889,16 +3357,19 @@ export class CinemaHarnessRuntime {
         }
 
         // Hard Rule #1: Automatic Completion Gate check (with freshness verification) & rework loop
+        const emptySubBotOutput = !runRes.output.trim();
         gate = this.projectRoot
           ? checkCompletionGate(this.projectRoot, targetBot.role, {
               minUpdatedAtMs: dispatchTurnStartedAt,
               priorScoreMtimeMs,
               priorScoreSize,
+              priorFileSnapshots,
+              emptySubBotOutput,
             })
           : { ok: true, code: "GATE_OK", reason: "未挂载项目目录，跳过磁盘门禁" };
 
-        // Reject silent empty-output sub-bot completions when no fresh verdict was produced
-        if (!runRes.output.trim() && targetBot.role.requiredGate === "critic_verdict" && !gate.ok) {
+        // Reject silent empty-output sub-bot completions when no fresh deliverable was produced
+        if (emptySubBotOutput && targetBot.role.requiredGate !== "none" && !gate.ok) {
           lastError = gate.reason;
         }
 
@@ -3483,38 +3954,71 @@ export class CinemaHarnessRuntime {
       transformContext: async (msgs) => compactMessagesForLlm(msgs),
       streamFn: async (m, ctx, opts) => {
         const providerId = String(m.provider || bot.providerConfig.provider || "").trim();
-        const limit = this.getProviderConcurrencyLimit(providerId);
-        if (!limit || limit <= 0) {
-          return streamSimple(m, ctx, opts);
-        }
-        const sem = this.getProviderSemaphore(providerId, limit);
-        const release = await sem.acquire(opts?.signal);
-        if (!release) {
-          return streamSimple(m, ctx, opts);
-        }
-        try {
-          const s = streamSimple(m, ctx, opts);
-          s.result().then(
-            () => release(),
-            () => release(),
-          );
-          return s;
-        } catch (err) {
-          release();
-          throw err;
-        }
+        return createRetryingStream(
+          async () => {
+            const limit = this.getProviderConcurrencyLimit(providerId);
+            if (!limit || limit <= 0) {
+              return streamSimple(m, ctx, opts);
+            }
+            const sem = this.getProviderSemaphore(providerId, limit);
+            const release = await sem.acquire(opts?.signal);
+            if (!release) {
+              return streamSimple(m, ctx, opts);
+            }
+            try {
+              const s = streamSimple(m, ctx, opts);
+              s.result().then(
+                () => release(),
+                () => release(),
+              );
+              return s;
+            } catch (err) {
+              release();
+              throw err;
+            }
+          },
+          {
+            model: m,
+            maxRetries: 3,
+            baseDelayMs: 1500,
+            maxDelayMs: 15_000,
+            signal: opts?.signal,
+            onRetry: ({ attempt, maxRetries, delayMs, error }) => {
+              const sec = (delayMs / 1000).toFixed(1);
+              bot.liveActivity = `限流/瞬时波动，${sec}s 后自动重试 (${attempt}/${maxRetries})...`;
+              this.pushEvent(bot, {
+                kind: "system",
+                title: `瞬时接口报错 · 自动退避重试 (${attempt}/${maxRetries})`,
+                body: `等待 ${sec}s 后重试（原因：${error.slice(0, 180)}）`,
+              });
+              this.emit("state_dirty", { source: "retry_backoff", botId: bot.role.id });
+            },
+          },
+        );
       },
       getApiKey: (provider) => this.resolveBotKeyInfo(bot, provider).apiKey,
       toolExecution: "sequential",
       beforeToolCall: async ({ toolCall, args }) => {
         const a = (args || {}) as Record<string, any>;
-        let verdict: GuardrailResult | null = null;
-        if (toolCall.name === "write" || toolCall.name === "edit") {
-          verdict = this.projectRoot
-            ? checkPathFence(this.projectRoot, bot.role, String(a.path || ""))
-            : { ok: false, code: "NO_PROJECT", reason: "尚未加载项目工作区，禁止写文件。" };
-        } else if (toolCall.name === "bash") {
-          verdict = checkCommandFence(bot.role, String(a.command || ""));
+        const maxSteps =
+          this.maxToolCallsPerTurnOverride ??
+          (bot.role.id === "DIRECTOR" ? DIRECTOR_MAX_TOOL_CALLS_PER_TURN : DEFAULT_MAX_TOOL_CALLS_PER_TURN);
+        let verdict: GuardrailResult | null = evaluateTurnLoopGuard(
+          bot,
+          toolCall.name,
+          a,
+          maxSteps,
+          MAX_CONSECUTIVE_SAME_READ,
+        );
+        if (verdict.ok) {
+          verdict = null;
+          if (toolCall.name === "write" || toolCall.name === "edit") {
+            verdict = this.projectRoot
+              ? checkPathFence(this.projectRoot, bot.role, String(a.path || ""))
+              : { ok: false, code: "NO_PROJECT", reason: "尚未加载项目工作区，禁止写文件。" };
+          } else if (toolCall.name === "bash") {
+            verdict = checkCommandFence(bot.role, String(a.command || ""));
+          }
         }
         if (verdict && !verdict.ok) {
           bot.guardrailBlocks += 1;
@@ -3704,7 +4208,7 @@ export class CinemaHarnessRuntime {
         this.finalizeWorkingState(bot);
         this.emit("roster_updated", this.getRosterSummary());
         this.emit("state_dirty", { source: "agent_end", botId: bot.role.id });
-        this.schedulePersist();
+        this.schedulePersist(bot.role.id);
       }
     });
 
@@ -3752,6 +4256,8 @@ export class CinemaHarnessRuntime {
     const startMsgIndex = activeAgent.state.messages.length;
     bot.status = "working";
     bot.emptyTurnRecoveries = 0;
+    bot.turnToolCallCount = 0;
+    bot.consecutiveReadCounts.clear();
     bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = Date.now();
     bot.liveToolName = null;
@@ -3781,6 +4287,7 @@ export class CinemaHarnessRuntime {
           const br = bot.branches.get(bot.activeBranchId);
           if (br) {
             br.messages = stripImagePayloads(activeAgent.state.messages.slice(0, startMsgIndex));
+            this.dirtyMessageBots.add(bot.role.id);
           }
           bot.agent = null;
           bot.pendingAgentRebuild = false;
@@ -3958,6 +4465,8 @@ export class CinemaHarnessRuntime {
     const agent = this.ensurePiAgent(bot);
     bot.status = "working";
     bot.emptyTurnRecoveries = 0;
+    bot.turnToolCallCount = 0;
+    bot.consecutiveReadCounts.clear();
     bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = Date.now();
     bot.liveToolName = null;
@@ -4084,10 +4593,13 @@ export class CinemaHarnessRuntime {
     bot.status = "idle";
     bot.pendingAgentRebuild = false;
     bot.emptyTurnRecoveries = 0;
+    bot.turnToolCallCount = 0;
+    bot.consecutiveReadCounts.clear();
     bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = null;
     bot.liveToolName = null;
     bot.liveActivity = "已由操作员中止";
+    this.dirtyMessageBots.add(bot.role.id);
     this.pushEvent(bot, { kind: "system", title: "Aborted by Operator", body: "Active Pi agent run aborted." });
     this.emit("roster_updated", this.getRosterSummary());
     this.emit("state_dirty", { source: "bot_aborted", botId: bot.role.id });
@@ -4141,7 +4653,9 @@ export class CinemaHarnessRuntime {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
-      this.persistNow();
+    }
+    if (this.dirtyMeta || this.dirtyMessageBots.size > 0 || this.pendingEventsByBot.size > 0) {
+      this.flushDirtyPersist();
     }
     for (const bot of this.bots.values()) {
       if (bot.agent) {

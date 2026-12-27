@@ -253,6 +253,60 @@ export interface ProjectSnapshot {
   gpu: GpuTelemetry;
 }
 
+/**
+ * Probe whether a `tools/q.py` slot lock (`gpu` or `cpu`) is actively held.
+ * Supports:
+ *  - Windows `msvcrt.locking(LK_NBLCK, 1)` byte-0 exclusive lock on `.slots/<kind><N>.lock`
+ *    (non-blocking `readSync` fails with `EBUSY`/`EACCES` while locked and succeeds when unlocked);
+ *  - Legacy sentinel lock files (`board/.<kind>.lock`, `.q_<kind>.lock`).
+ */
+export function isQueueKindLocked(projectRoot: string, kind: "gpu" | "cpu"): boolean {
+  if (!projectRoot || !fs.existsSync(projectRoot)) return false;
+  if (
+    fs.existsSync(path.join(projectRoot, "board", `.${kind}.lock`)) ||
+    fs.existsSync(path.join(projectRoot, `.q_${kind}.lock`))
+  ) {
+    return true;
+  }
+
+  const slotsDir = path.join(projectRoot, ".slots");
+  if (!fs.existsSync(slotsDir)) return false;
+
+  const lockRe = new RegExp(`^${kind}\\d+\\.lock$`, "i");
+  let entries: string[] = [];
+  try {
+    entries = fs.readdirSync(slotsDir);
+  } catch {
+    return false;
+  }
+
+  for (const name of entries) {
+    if (!lockRe.test(name)) continue;
+    const full = path.join(slotsDir, name);
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(full, "r");
+      const probeBuf = Buffer.alloc(1);
+      fs.readSync(fd, probeBuf, 0, 1, 0);
+    } catch (err: any) {
+      const code = String(err?.code || "");
+      if (code === "EBUSY" || code === "EACCES" || code === "EAGAIN" || code === "UNKNOWN") {
+        return true;
+      }
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 export async function inspectProject(projectRoot: string): Promise<ProjectSnapshot> {
   const gpu = await getGpuTelemetry();
   const trimmed = projectRoot.trim();
@@ -295,8 +349,8 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
 
   const frames = Number(cfg?.film?.frames ?? 450);
   const fps = Number(cfg?.film?.fps ?? 30);
-  const width = Number(cfg?.film?.resolution?.[0] ?? 1920);
-  const height = Number(cfg?.film?.resolution?.[1] ?? 1080);
+  const width = Number(cfg?.film?.width ?? cfg?.film?.resolution?.[0] ?? 1920);
+  const height = Number(cfg?.film?.height ?? cfg?.film?.resolution?.[1] ?? 1080);
   const sceneAreas: string[] = Array.isArray(cfg?.scene_areas)
     ? cfg.scene_areas
     : ["LIGHT", "SHELL", "EXTERIOR", "DOOR", "LIVING", "LAWN", "TREES_YARD"];
@@ -382,11 +436,77 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
     });
   }
 
+  // Dynamic compare pairs for non-template / custom story projects (e.g. greybox vs latest ASM round)
+  if (comparePairs.length === 0) {
+    const asmDir = path.join(root, "stills", "ASM");
+    if (fs.existsSync(asmDir)) {
+      const roundDirs = fs
+        .readdirSync(asmDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => {
+          const full = path.join(asmDir, e.name);
+          const sheet = path.join(full, "sheet.jpg");
+          const mtime = fs.existsSync(sheet)
+            ? fs.statSync(sheet).mtimeMs
+            : fs.statSync(full).mtimeMs;
+          return { name: e.name, full, sheetExists: fs.existsSync(sheet), mtime };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+
+      const latestSheetDir = roundDirs.find((d) => d.sheetExists);
+      if (latestSheetDir && has("stills/greybox/sheet.jpg")) {
+        comparePairs.push({
+          id: `greybox-vs-${latestSheetDir.name}`,
+          title: `灰盒占位 vs 最新合帧接触表 (${latestSheetDir.name})`,
+          leftLabel: "Phase 2 灰盒接触表",
+          leftRel: "stills/greybox/sheet.jpg",
+          rightLabel: `合帧样片 (${latestSheetDir.name})`,
+          rightRel: `stills/ASM/${latestSheetDir.name}/sheet.jpg`,
+        });
+      }
+
+      if (latestSheetDir && fs.existsSync(path.join(root, "stills", "greybox"))) {
+        const gbFrames = fs
+          .readdirSync(path.join(root, "stills", "greybox"))
+          .filter((f) => /^f\d+\.(jpg|jpeg|png)$/i.test(f))
+          .sort();
+        const matchingFrames = gbFrames.filter((f) => fs.existsSync(path.join(latestSheetDir.full, f)));
+        const pick =
+          matchingFrames.length <= 3
+            ? matchingFrames
+            : [
+                matchingFrames[0],
+                matchingFrames[Math.floor(matchingFrames.length / 2)],
+                matchingFrames[matchingFrames.length - 1],
+              ];
+        for (const f of pick) {
+          const stem = f.replace(/\.[^.]+$/, "");
+          comparePairs.push({
+            id: `greybox-vs-${latestSheetDir.name}-${stem}`,
+            title: `关键帧对比 · 灰盒 vs ${latestSheetDir.name} (${stem})`,
+            leftLabel: `灰盒 (${stem})`,
+            leftRel: `stills/greybox/${f}`,
+            rightLabel: `${latestSheetDir.name} (${stem})`,
+            rightRel: `stills/ASM/${latestSheetDir.name}/${f}`,
+          });
+        }
+      }
+    }
+  }
+
   const wavRel = has("audio/mix.wav") ? "audio/mix.wav" : null;
   const specRel = has("audio/mix_spec.png") ? "audio/mix_spec.png" : null;
-  const soundStatus = statusNotes["SOUND"] || "";
-  const lufsMatch = soundStatus.match(/(-?\d+(?:\.\d+)?)\s*LUFS/i);
-  const tpMatch = soundStatus.match(/(-?\d+(?:\.\d+)?)\s*dBTP/i);
+  const audioSources = [
+    statusNotes["SOUND"] || "",
+    scoreboardMd,
+    readOpt("render/final_audio_ebur128.txt"),
+  ].join("\n");
+  const lufsMatch =
+    audioSources.match(/(-?\d+(?:\.\d+)?)\s*LUFS/i) ||
+    audioSources.match(/I:\s*(-?\d+(?:\.\d+)?)\s*LUFS/i);
+  const tpMatch =
+    audioSources.match(/(-?\d+(?:\.\d+)?)\s*dBTP/i) ||
+    audioSources.match(/Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS/i);
 
   const sceneFile = path.join(root, "render", "SCENE");
   const frozenScene = fs.existsSync(sceneFile) ? fs.readFileSync(sceneFile, "utf-8").trim() : null;
@@ -422,8 +542,8 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
     }
   }
 
-  const gpuLocked = has("board/.gpu.lock") || has(".q_gpu.lock");
-  const cpuLocked = has("board/.cpu.lock") || has(".q_cpu.lock");
+  const gpuLocked = isQueueKindLocked(root, "gpu");
+  const cpuLocked = isQueueKindLocked(root, "cpu");
 
   const greyboxReady = has("stills/greybox/sheet.jpg") || has("core/camera.json");
   const allChecksPass = checks.length > 0 && checks.every((c) => c.status === "PASS" || c.status === "WARN");
@@ -455,8 +575,8 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
     audio: {
       wavRel,
       specRel,
-      lufs: lufsMatch ? `${lufsMatch[1]} LUFS` : wavRel ? "-16.00 LUFS" : null,
-      truePeak: tpMatch ? `${tpMatch[1]} dBTP` : wavRel ? "-4.82 dBTP" : null,
+      lufs: lufsMatch ? `${lufsMatch[1]} LUFS` : null,
+      truePeak: tpMatch ? `${tpMatch[1]} dBTP` : null,
     },
     render: {
       frozenScene,
