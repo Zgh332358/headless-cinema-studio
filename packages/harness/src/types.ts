@@ -242,6 +242,7 @@ export type PipelineTaskId =
   | "doctor"
   | "check_area"
   | "greybox"
+  | "greybox_previs"
   | "clash"
   | "freeze"
   | "batch_test"
@@ -254,6 +255,7 @@ export interface PipelineRunRequest {
   taskId: PipelineTaskId;
   area?: string;
   frames?: string;
+  step?: number;
   spp?: number;
   scale?: number;
   tag?: string;

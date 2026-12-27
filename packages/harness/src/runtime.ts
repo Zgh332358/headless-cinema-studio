@@ -34,6 +34,7 @@ import {
 import {
   checkCommandFence,
   checkCompletionGate,
+  checkGreyboxApprovalGate,
   checkPathFence,
   parseCheckReport,
 } from "./guardrails.js";
@@ -41,10 +42,13 @@ import { readUserPrefs, writeUserPrefs } from "./host.js";
 import { CinemaPipelineRunner, resolveProjectPython } from "./pipeline.js";
 import type { ProjectSnapshot } from "./project-state.js";
 import {
+  buildRolesForProjectAreas,
   createCustomBuilderRole,
   getAllBuiltinRoles,
+  hasCustomSceneAreas,
   loadPackRoster,
   loadRoleSkillPrompt,
+  readProjectSceneAreas,
 } from "./roles.js";
 import { SqliteHarnessStore, stripApiKey, stripImagePayloads } from "./sqlite-store.js";
 import type {
@@ -595,6 +599,8 @@ export interface HarnessRuntimeOptions {
   maxConcurrentDispatches?: number;
   /** Optional override for per-turn tool-call circuit breaker (default 80 sub-bot / 140 director). */
   maxToolCallsPerTurn?: number;
+  /** When true, always enforce `board/GREYBOX_APPROVED` before Wave 2-3 builder dispatches. */
+  requireGreyboxApproval?: boolean;
   /** Optional hook used by tests to run sub-bot turns deterministically without a live LLM API key. */
   subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
   /** Optional hook used by tests to simulate per-key API concurrency limits without live network calls. */
@@ -1054,7 +1060,8 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
       typeof m?.details?.path === "string" &&
       m.details.path.trim()
     ) {
-      const normKey = m.details.path.trim().replace(/\\/g, "/").toLowerCase();
+      const rangeSuffix = typeof m?.details?.readRangeKey === "string" ? m.details.readRangeKey : "";
+      const normKey = `${m.details.path.trim().replace(/\\/g, "/").toLowerCase()}${rangeSuffix}`;
       lastTextReadIdxByPath.set(normKey, i);
     }
   }
@@ -1090,7 +1097,7 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
     }
 
     // 4. Deduplicate superseded text `read(path)` results when a newer successful `read()` of the
-    //    exact same path already exists later in the conversation.
+    //    exact same path + range already exists later in the conversation.
     if (
       m?.role === "toolResult" &&
       m?.toolName === "read" &&
@@ -1100,7 +1107,8 @@ export function compactMessagesForLlm(messages: AgentMessage[]): AgentMessage[] 
       Array.isArray(m.content) &&
       !m.content.some((b: any) => b?.type === "image")
     ) {
-      const normKey = m.details.path.trim().replace(/\\/g, "/").toLowerCase();
+      const rangeSuffix = typeof m?.details?.readRangeKey === "string" ? m.details.readRangeKey : "";
+      const normKey = `${m.details.path.trim().replace(/\\/g, "/").toLowerCase()}${rangeSuffix}`;
       const latestIdx = lastTextReadIdxByPath.get(normKey);
       if (latestIdx !== undefined && idx < latestIdx) {
         return {
@@ -1277,12 +1285,16 @@ export function evaluateTurnLoopGuard(
     };
   }
 
-  if (toolName === "write" || toolName === "edit" || toolName === "bash") {
+  if (toolName === "write" || toolName === "edit" || toolName === "bash" || toolName === "run_blender") {
     state.consecutiveReadCounts.clear();
   } else if (toolName === "read") {
     const rawPath = String(args?.path || "").trim();
     if (rawPath) {
-      const normKey = rawPath.replace(/\\/g, "/").toLowerCase();
+      const rangePart =
+        args?.startLine !== undefined || args?.endLine !== undefined
+          ? `#L${args?.startLine ?? ""}-${args?.endLine ?? ""}`
+          : "";
+      const normKey = `${rawPath.replace(/\\/g, "/").toLowerCase()}${rangePart}`;
       const nextCount = (state.consecutiveReadCounts.get(normKey) || 0) + 1;
       state.consecutiveReadCounts.set(normKey, nextCount);
       if (nextCount > maxConsecutiveSameRead) {
@@ -1290,15 +1302,486 @@ export function evaluateTurnLoopGuard(
           ok: false,
           code: "DUPLICATE_READ_LOOP",
           reason:
-            `[防死循环拦截] 本轮内未修改文件或执行命令的情况下，已连续读取 "${rawPath}" ${nextCount} 次` +
+            `[防死循环拦截] 本轮内未修改文件或执行命令的情况下，已连续读取 "${rawPath}${rangePart}" ${nextCount} 次` +
             `（上限 ${maxConsecutiveSameRead} 次）。请直接基于上下文中已有内容继续修改或执行命令，避免重复消耗 Token。`,
-          details: { path: rawPath, count: nextCount, limit: maxConsecutiveSameRead },
+          details: { path: rawPath, range: rangePart, count: nextCount, limit: maxConsecutiveSameRead },
         };
       }
     }
   }
 
   return { ok: true, code: "TURN_LOOP_OK", reason: "OK" };
+}
+
+function resolveInsideProject(projectRoot: string, targetPath: string): { inside: boolean; abs: string; rel: string } {
+  const rootAbs = path.resolve(projectRoot);
+  const abs = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(rootAbs, targetPath);
+  const relRaw = path.relative(rootAbs, abs);
+  const inside = relRaw === "" || (!relRaw.startsWith("..") && !path.isAbsolute(relRaw));
+  return { inside, abs, rel: relRaw.replace(/\\/g, "/") || "." };
+}
+
+/**
+ * Line-paged UTF-8 file reader supporting `startLine`/`endLine` (1-based inclusive) and `maxChars`.
+ * Prevents swallowing 40KB+ JSON/Python files wholesale and eliminates PowerShell/bash file reads.
+ */
+export function readProjectFilePaged(
+  projectRoot: string,
+  params: { path: string; startLine?: number; endLine?: number; maxChars?: number },
+): {
+  text: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  totalChars: number;
+  truncated: boolean;
+  readRangeKey: string;
+} {
+  const { inside, abs } = resolveInsideProject(projectRoot, params.path);
+  if (!inside) throw new Error(`Path escapes PROJECT_ROOT: ${params.path}`);
+  if (!fs.existsSync(abs)) throw new Error(`File not found: ${params.path}`);
+  if (fs.statSync(abs).isDirectory()) throw new Error(`Path is a directory (use list_dir): ${params.path}`);
+
+  const raw = fs.readFileSync(abs, "utf-8");
+  const limit = Math.min(40000, Math.max(500, Math.floor(params.maxChars || 16000)));
+  const hasLineRange = params.startLine !== undefined || params.endLine !== undefined;
+
+  if (!hasLineRange && raw.length <= limit) {
+    const totalLines = raw.length === 0 ? 0 : raw.split(/\r?\n/).length;
+    return {
+      text: raw,
+      totalLines,
+      startLine: 1,
+      endLine: Math.max(1, totalLines),
+      totalChars: raw.length,
+      truncated: false,
+      readRangeKey: "",
+    };
+  }
+
+  const lines = raw.split(/\r?\n/);
+  const totalLines = lines.length;
+  const start = Math.max(1, Math.min(totalLines || 1, Math.floor(params.startLine ?? 1)));
+  const requestedEnd =
+    params.endLine !== undefined
+      ? Math.max(start, Math.min(totalLines || 1, Math.floor(params.endLine)))
+      : totalLines;
+
+  const outLines: string[] = [];
+  let charCount = 0;
+  let actualEnd = start - 1;
+  let truncatedByChars = false;
+  for (let ln = start; ln <= requestedEnd; ln++) {
+    const formatted = `${ln}: ${lines[ln - 1] ?? ""}`;
+    if (outLines.length > 0 && charCount + formatted.length + 1 > limit) {
+      truncatedByChars = true;
+      break;
+    }
+    outLines.push(formatted);
+    charCount += formatted.length + 1;
+    actualEnd = ln;
+  }
+
+  const truncated = truncatedByChars || actualEnd < totalLines;
+  const footer = truncated
+    ? `\n\n[...已返回第 ${start}-${actualEnd} 行（共 ${totalLines} 行，${raw.length} 字符）。继续阅读请调用 read(path="${params.path}", startLine=${actualEnd + 1}, endLine=${Math.min(totalLines, actualEnd + 200)})]`
+    : "";
+  const header = `[File: ${params.path} | Lines ${start}-${actualEnd} / ${totalLines} | ${raw.length} chars]\n`;
+  return {
+    text: `${header}${outLines.join("\n")}${footer}`,
+    totalLines,
+    startLine: start,
+    endLine: Math.max(start, actualEnd),
+    totalChars: raw.length,
+    truncated,
+    readRangeKey: `#L${start}-${Math.max(start, actualEnd)}`,
+  };
+}
+
+const SKIP_WALK_DIRS = new Set([".git", "node_modules", "venv", ".venv", "__pycache__", ".studio"]);
+
+/**
+ * Cross-platform directory listing jailed to `PROJECT_ROOT` (eliminates POSIX `ls`/`find` errors on Windows).
+ */
+export function listProjectDir(
+  projectRoot: string,
+  params?: { path?: string; maxDepth?: number; ext?: string; maxEntries?: number },
+): { entries: { rel: string; kind: "dir" | "file"; bytes?: number }[]; truncated: boolean; baseRel: string } {
+  const target = params?.path?.trim() || ".";
+  const { inside, abs, rel: baseRel } = resolveInsideProject(projectRoot, target);
+  if (!inside) throw new Error(`Path escapes PROJECT_ROOT: ${target}`);
+  if (!fs.existsSync(abs)) throw new Error(`Directory not found: ${target}`);
+  if (!fs.statSync(abs).isDirectory()) throw new Error(`Path is not a directory: ${target}`);
+
+  const maxDepth = Math.max(1, Math.min(5, Math.floor(params?.maxDepth ?? 2)));
+  const maxEntries = Math.max(10, Math.min(500, Math.floor(params?.maxEntries ?? 120)));
+  const extFilter = params?.ext
+    ? new Set(
+        params.ext
+          .split(",")
+          .map((e) => e.trim().toLowerCase())
+          .filter(Boolean)
+          .map((e) => (e.startsWith(".") ? e : `.${e}`)),
+      )
+    : null;
+
+  const entries: { rel: string; kind: "dir" | "file"; bytes?: number }[] = [];
+  let truncated = false;
+  const rootAbs = path.resolve(projectRoot);
+
+  const walk = (curr: string, depth: number) => {
+    if (truncated || depth > maxDepth) return;
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(curr, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      if (entries.length >= maxEntries) {
+        truncated = true;
+        return;
+      }
+      if (item.isDirectory() && SKIP_WALK_DIRS.has(item.name)) continue;
+      const full = path.join(curr, item.name);
+      const rel = path.relative(rootAbs, full).replace(/\\/g, "/");
+      if (item.isDirectory()) {
+        if (!extFilter) {
+          entries.push({ rel: `${rel}/`, kind: "dir" });
+        }
+        if (depth < maxDepth) walk(full, depth + 1);
+      } else {
+        if (extFilter && !extFilter.has(path.extname(item.name).toLowerCase())) continue;
+        let bytes = 0;
+        try {
+          bytes = fs.statSync(full).size;
+        } catch {
+          // ignore
+        }
+        entries.push({ rel, kind: "file", bytes });
+      }
+    }
+  };
+
+  walk(abs, 1);
+  return { entries, truncated, baseRel };
+}
+
+const BINARY_EXTS = new Set([
+  ".blend", ".blend1", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".exr", ".hdr",
+  ".mp4", ".mov", ".mkv", ".wav", ".ogg", ".mp3", ".flac", ".zip", ".7z", ".gz",
+  ".db", ".db-wal", ".db-shm", ".exe", ".dll", ".pyd", ".so", ".ttf", ".woff2", ".ico", ".pdf",
+]);
+
+/**
+ * Cross-platform text/regex search jailed to `PROJECT_ROOT` (eliminates Windows `grep`/`findstr` failures).
+ */
+export function grepProjectFiles(
+  projectRoot: string,
+  params: {
+    pattern: string;
+    path?: string;
+    isRegex?: boolean;
+    caseSensitive?: boolean;
+    includeExt?: string;
+    maxMatches?: number;
+  },
+): { matches: { rel: string; line: number; text: string }[]; scannedFiles: number; truncated: boolean } {
+  const pat = String(params.pattern || "");
+  if (!pat) throw new Error("pattern must not be empty");
+  const target = params.path?.trim() || ".";
+  const { inside, abs } = resolveInsideProject(projectRoot, target);
+  if (!inside) throw new Error(`Path escapes PROJECT_ROOT: ${target}`);
+  if (!fs.existsSync(abs)) throw new Error(`Target path not found: ${target}`);
+
+  const flags = params.caseSensitive ? "" : "i";
+  const regex = params.isRegex ? new RegExp(pat, flags) : null;
+  const needle = params.caseSensitive ? pat : pat.toLowerCase();
+  const maxMatches = Math.max(1, Math.min(200, Math.floor(params.maxMatches ?? 60)));
+  const extFilter = params.includeExt
+    ? new Set(
+        params.includeExt
+          .split(",")
+          .map((e) => e.trim().toLowerCase())
+          .filter(Boolean)
+          .map((e) => (e.startsWith(".") ? e : `.${e}`)),
+      )
+    : null;
+
+  const matches: { rel: string; line: number; text: string }[] = [];
+  let scannedFiles = 0;
+  let truncated = false;
+  const rootAbs = path.resolve(projectRoot);
+
+  const scanFile = (filePath: string) => {
+    if (truncated) return;
+    const ext = path.extname(filePath).toLowerCase();
+    if (BINARY_EXTS.has(ext)) return;
+    if (extFilter && !extFilter.has(ext)) return;
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      return;
+    }
+    if (stat.size > 2 * 1024 * 1024) return;
+    let content: string;
+    try {
+      content = fs.readFileSync(filePath, "utf-8");
+    } catch {
+      return;
+    }
+    scannedFiles += 1;
+    const rel = path.relative(rootAbs, filePath).replace(/\\/g, "/");
+    const lines = content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const hit = regex
+        ? regex.test(line)
+        : (params.caseSensitive ? line : line.toLowerCase()).includes(needle);
+      if (hit) {
+        matches.push({ rel, line: i + 1, text: line.trim().slice(0, 200) });
+        if (matches.length >= maxMatches) {
+          truncated = true;
+          return;
+        }
+      }
+    }
+  };
+
+  const walk = (curr: string, depth: number) => {
+    if (truncated || depth > 8) return;
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(curr, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const item of items) {
+      if (truncated) return;
+      if (item.isDirectory()) {
+        if (SKIP_WALK_DIRS.has(item.name)) continue;
+        walk(path.join(curr, item.name), depth + 1);
+      } else {
+        scanFile(path.join(curr, item.name));
+      }
+    }
+  };
+
+  if (fs.statSync(abs).isDirectory()) {
+    walk(abs, 0);
+  } else {
+    scanFile(abs);
+  }
+
+  return { matches, scannedFiles, truncated };
+}
+
+/**
+ * Build a guardrail-validated `tools/q.py` headless Blender invocation (`-b -Y --factory-startup`)
+ * without shell quoting hazards or Windows PowerShell NativeCommandError pitfalls.
+ */
+export function buildStructuredBlenderInvocation(
+  projectRoot: string,
+  role: BotRole,
+  params: { mode: "cpu" | "gpu"; script: string; args?: string[]; prio?: boolean },
+):
+  | { ok: true; exe: string; argv: string[]; display: string }
+  | { ok: false; code: string; reason: string } {
+  const mode = params.mode === "gpu" ? "gpu" : "cpu";
+  const scriptInput = String(params.script || "").trim();
+  if (!scriptInput) {
+    return { ok: false, code: "INVALID_SCRIPT", reason: "script 参数不能为空（例如 core/check.py 或 work/AREA/build.py）。" };
+  }
+  const { inside, abs: scriptAbs, rel: scriptRel } = resolveInsideProject(projectRoot, scriptInput);
+  if (!inside) {
+    return { ok: false, code: "PATH_FENCE_OUTSIDE_ROOT", reason: `脚本路径超出项目根目录：${scriptInput}` };
+  }
+  if (role.id !== "DIRECTOR" && role.id !== "ASM" && /^render\/(freeze|batch)\.py$/i.test(scriptRel)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_DIRECTOR_ONLY",
+      reason: `[命令围栏已拦截] 仅总控导演（DIRECTOR）或总装技师（ASM）可执行 ${scriptRel}。`,
+    };
+  }
+  if (role.id === "CRITIC" && /^work\/[^/]+\/build[^/]*\.py$/i.test(scriptRel)) {
+    return {
+      ok: false,
+      code: "COMMAND_FENCE_CRITIC_READONLY",
+      reason: `[命令围栏已拦截] 对抗审片角色（CRITIC）对场景严格只读，严禁运行 ${scriptRel}。`,
+    };
+  }
+  const qPyAbs = path.join(path.resolve(projectRoot), "tools", "q.py");
+  if (!fs.existsSync(qPyAbs)) {
+    return { ok: false, code: "MISSING_QUEUE", reason: "项目缺少 tools/q.py 队列脚本。" };
+  }
+  if (!fs.existsSync(scriptAbs)) {
+    return { ok: false, code: "MISSING_SCRIPT", reason: `目标脚本不存在：${scriptRel}` };
+  }
+  const py = resolveProjectPython(projectRoot);
+  if (!py) {
+    return { ok: false, code: "MISSING_PYTHON", reason: "未找到项目 Python 解释器。" };
+  }
+  const cleanArgs = Array.isArray(params.args) ? params.args.map((a) => String(a)) : [];
+  const argv = [
+    qPyAbs,
+    mode,
+    ...(params.prio ? ["--prio"] : []),
+    "--",
+    "blender",
+    "-b",
+    "-Y",
+    "--factory-startup",
+    "--python",
+    scriptAbs,
+    ...(cleanArgs.length > 0 ? ["--", ...cleanArgs] : []),
+  ];
+  const display = `python tools/q.py ${mode}${params.prio ? " --prio" : ""} -- blender -b -Y --factory-startup --python ${scriptRel}${cleanArgs.length ? " -- " + cleanArgs.join(" ") : ""}`;
+  return { ok: true, exe: py, argv, display };
+}
+
+/**
+ * Native filesystem-atomic team mailbox compatible with `tools/msg.py` (`board/inbox/<BOX>/`),
+ * accepting both Harness bot IDs (aliasing DIRECTOR <-> MANAGER) and `config.json["agents"]`
+ * without shell quoting failures or "Unknown sender" errors.
+ */
+export function handleBoardMail(
+  projectRoot: string,
+  role: BotRole,
+  allBotIds: string[],
+  params: { action: "read" | "send" | "status"; to?: string; message?: string; includeRead?: boolean; mailbox?: string },
+): { ok: boolean; text: string; details?: Record<string, unknown> } {
+  const rootAbs = path.resolve(projectRoot);
+  const inboxRoot = path.join(rootAbs, "board", "inbox");
+  const statusRoot = path.join(rootAbs, "board", "status");
+
+  const cfgAgents = new Set<string>();
+  const cfgPath = path.join(rootAbs, "config.json");
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+      if (Array.isArray(cfg?.agents)) {
+        for (const a of cfg.agents) cfgAgents.add(String(a).trim().toUpperCase());
+      }
+      if (Array.isArray(cfg?.scene_areas)) {
+        for (const a of cfg.scene_areas) cfgAgents.add(String(a).trim().toUpperCase());
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const knownRecipients = new Set<string>([
+    ...allBotIds.map((id) => id.toUpperCase()),
+    ...cfgAgents,
+    "MANAGER",
+    "DIRECTOR",
+  ]);
+
+  const ownBoxes = new Set<string>([
+    role.id.toUpperCase(),
+    ...(role.id === "DIRECTOR" ? ["MANAGER"] : []),
+    ...role.areas.map((a) => a.toUpperCase()),
+  ]);
+
+  if (params.action === "status") {
+    const boxes = Array.from(knownRecipients).sort();
+    const lines = ["=== Team Mailbox & Status Board ==="];
+    for (const box of boxes) {
+      const d = path.join(inboxRoot, box);
+      let unread = 0;
+      if (fs.existsSync(d)) {
+        try {
+          unread = fs.readdirSync(d).filter((f) => f.endsWith(".txt")).length;
+        } catch {
+          // ignore
+        }
+      }
+      const st = path.join(statusRoot, `${box}.md`);
+      const stInfo = fs.existsSync(st)
+        ? `updated ${new Date(fs.statSync(st).mtimeMs).toISOString().slice(0, 16).replace("T", " ")}`
+        : "no status file";
+      if (unread > 0 || fs.existsSync(st) || cfgAgents.has(box)) {
+        lines.push(`  ${box.padEnd(14)} unread=${String(unread).padEnd(3)} status=${stInfo}`);
+      }
+    }
+    return { ok: true, text: lines.join("\n") };
+  }
+
+  if (params.action === "send") {
+    const rawTo = String(params.to || "").trim().toUpperCase();
+    const body = String(params.message || "").trim();
+    if (!rawTo || !body) {
+      return { ok: false, text: "send 需要提供非空的 to 与 message 参数。" };
+    }
+    const senderLabel = role.id === "DIRECTOR" ? "MANAGER" : role.areas.length === 1 ? role.areas[0] : role.id;
+    const targets =
+      rawTo === "ALL"
+        ? Array.from(knownRecipients).filter((x) => !ownBoxes.has(x))
+        : rawTo
+            .split(",")
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean);
+    if (targets.length === 0) {
+      return { ok: false, text: "未解析出任何收件人。" };
+    }
+
+    const ts = (Date.now() / 1000).toFixed(3);
+    const uidPart = Math.random().toString(16).slice(2, 6);
+    const delivered: string[] = [];
+    for (const dst of targets) {
+      if (!/^[A-Z0-9_-]+$/.test(dst)) continue;
+      const targetDir = path.join(inboxRoot, dst);
+      fs.mkdirSync(targetDir, { recursive: true });
+      const tmp = path.join(targetDir, `.${ts}-${senderLabel}-${uidPart}.tmp`);
+      const finalFile = path.join(targetDir, `${ts}-${senderLabel}-${uidPart}.txt`);
+      fs.writeFileSync(tmp, body, "utf-8");
+      fs.renameSync(tmp, finalFile);
+      delivered.push(dst);
+    }
+    return {
+      ok: true,
+      text: `sent from ${senderLabel} to ${delivered.join(", ")}`,
+      details: { from: senderLabel, delivered },
+    };
+  }
+
+  // action === "read"
+  const requestedBox = params.mailbox?.trim().toUpperCase();
+  const boxesToRead = requestedBox
+    ? ownBoxes.has(requestedBox) || role.id === "DIRECTOR"
+      ? [requestedBox]
+      : Array.from(ownBoxes)
+    : Array.from(ownBoxes);
+
+  const chunks: string[] = [];
+  let count = 0;
+  for (const box of boxesToRead) {
+    const d = path.join(inboxRoot, box);
+    if (!fs.existsSync(d)) continue;
+    const files = fs
+      .readdirSync(d)
+      .filter((f) => f.endsWith(".txt") || (params.includeRead && f.endsWith(".read")))
+      .sort();
+    for (const f of files) {
+      const full = path.join(d, f);
+      const isUnread = f.endsWith(".txt");
+      const stem = f.replace(/\.(txt|read)$/, "");
+      const parts = stem.split("-");
+      const sender = parts[1] || "?";
+      const body = fs.readFileSync(full, "utf-8");
+      chunks.push(`--- [${isUnread ? "NEW" : "READ"} -> ${box}] from ${sender}\n${body}`);
+      if (isUnread) {
+        try {
+          fs.renameSync(full, full.replace(/\.txt$/, ".read"));
+        } catch {
+          // ignore rename race
+        }
+      }
+      count += 1;
+    }
+  }
+  chunks.push(`(${count} messages in ${boxesToRead.join(", ")})`);
+  return { ok: true, text: chunks.join("\n\n"), details: { count, boxes: boxesToRead } };
 }
 
 export class CinemaHarnessRuntime {
@@ -1329,6 +1812,7 @@ export class CinemaHarnessRuntime {
   private queuedDispatches = new Map<string, { botId: string; botName: string; queuedAt: number }>();
   private maxConcurrentDispatches: number;
   private maxToolCallsPerTurnOverride?: number;
+  private requireGreyboxApproval: boolean;
   private dispatchSemaphore: AsyncSemaphore;
   private providerSemaphores = new Map<string, AsyncSemaphore>();
   private directorDispatchCount = 0;
@@ -1347,6 +1831,7 @@ export class CinemaHarnessRuntime {
     this.syncGlobalPrefs = options.syncGlobalPrefs === true;
     this.subBotExecutor = options.subBotExecutor;
     this.concurrencyProbeExecutor = options.concurrencyProbeExecutor;
+    this.requireGreyboxApproval = options.requireGreyboxApproval === true;
     if (
       typeof options.maxToolCallsPerTurn === "number" &&
       Number.isFinite(options.maxToolCallsPerTurn) &&
@@ -1713,6 +2198,87 @@ export class CinemaHarnessRuntime {
     return { ok: true, preset: clean, count: this.bots.size };
   }
 
+  /**
+   * Synchronize the active crew roster, write path fences, and completion gates directly to the
+   * project's `config.json["scene_areas"]` (or an explicit area list), preserving existing bot
+   * histories/costs/endpoints and removing only idle unused template-zone bots.
+   */
+  public syncRosterToProjectAreas(options?: {
+    areas?: string[];
+    mode?: "per-area" | "compact";
+    persist?: boolean;
+  }): { ok: boolean; areas: string[]; count: number; added: string[]; pruned: string[]; error?: string } {
+    const rawAreas =
+      Array.isArray(options?.areas) && options.areas.length > 0
+        ? options.areas
+        : readProjectSceneAreas(this.projectRoot);
+    const areas = Array.from(
+      new Set(rawAreas.map((a) => String(a || "").trim().toUpperCase().replace(/[^A-Z0-9_]/g, "")).filter(Boolean)),
+    );
+    if (areas.length === 0) {
+      return {
+        ok: false,
+        areas: [],
+        count: this.bots.size,
+        added: [],
+        pruned: [],
+        error: "未在 config.json 中检测到 scene_areas，且未传入区域列表。",
+      };
+    }
+
+    const prevBots = new Map(this.bots);
+    const targetRoles = buildRolesForProjectAreas(areas, this.activePreset, this.packId, options?.mode);
+    const targetIds = new Set(targetRoles.map((r) => r.id.toUpperCase()));
+    const added: string[] = [];
+    const pruned: string[] = [];
+
+    this.bots.clear();
+    for (const def of targetRoles) {
+      const existing = prevBots.get(def.id);
+      if (existing) {
+        existing.role = {
+          ...existing.role,
+          name: def.name,
+          title: def.title,
+          department: def.department,
+          wave: def.wave,
+          upstreamIds: def.upstreamIds,
+          outputArtifacts: def.outputArtifacts,
+          isAdversarialSubAgent: def.isAdversarialSubAgent,
+          areas: [...def.areas],
+          allowedWritePrefixes: [...def.allowedWritePrefixes],
+          requiredGate: def.requiredGate,
+          description: def.description,
+        };
+        this.scheduleAgentRebuild(existing);
+        this.bots.set(def.id, existing);
+      } else {
+        this.bots.set(def.id, this.createBotState(def));
+        added.push(def.id);
+      }
+    }
+
+    // Preserve any existing bot that has real work history/cost; prune only idle unused template bots
+    for (const [id, b] of prevBots) {
+      if (targetIds.has(id.toUpperCase())) continue;
+      const hasWork =
+        b.costUsd > 0 ||
+        Array.from(b.branches.values()).some((br) => br.messages.length > 0);
+      if (hasWork) {
+        this.bots.set(id, b);
+      } else {
+        pruned.push(id);
+      }
+    }
+
+    if (options?.persist !== false) {
+      this.persistNow();
+    }
+    this.emit("roster_updated", this.getRosterSummary());
+    this.emit("state_dirty", { source: "sync_areas", areas });
+    return { ok: true, areas, count: this.bots.size, added, pruned };
+  }
+
   private attachProjectStoreAndWatcher(): void {
     this.store?.close();
     this.store = null;
@@ -1734,6 +2300,12 @@ export class CinemaHarnessRuntime {
       this.hydratePersistedState(persisted);
       if (fs.existsSync(this.store.dbPath)) {
         this.dbBootstrapped = true;
+      }
+    } else {
+      // Fresh project without persisted harness.db: auto-align crew to custom config.json["scene_areas"]
+      const projAreas = readProjectSceneAreas(this.projectRoot);
+      if (hasCustomSceneAreas(projAreas)) {
+        this.syncRosterToProjectAreas({ areas: projAreas, persist: false });
       }
     }
 
@@ -3259,6 +3831,27 @@ export class CinemaHarnessRuntime {
       return { ok: false, code: "EMPTY_TASK", error: "派活任务描述不能为空。" };
     }
 
+    // Phase 2 Human-in-the-Loop Greybox Approval Gate (before dispatching Wave 2-3 zone builders)
+    if (this.projectRoot) {
+      const gbGate = checkGreyboxApprovalGate(this.projectRoot, targetBot.role, {
+        strict: this.requireGreyboxApproval,
+      });
+      if (!gbGate.ok) {
+        if (parentBot) {
+          parentBot.guardrailBlocks += 1;
+          parentBot.currentRunGuardrailBlocks += 1;
+          this.pushEvent(parentBot, {
+            kind: "guardrail_blocked",
+            title: `BLOCKED · ${gbGate.code}`,
+            body: gbGate.reason,
+            meta: { targetId, ...gbGate.details },
+          });
+          this.emit("roster_updated", this.getRosterSummary());
+        }
+        return { ok: false, code: gbGate.code, error: gbGate.reason };
+      }
+    }
+
     // Reserve slot immediately so concurrent async dispatches respect the 20-call hard cap
     this.directorDispatchCount += 1;
     const dispatchId = uid("dsp");
@@ -3594,16 +4187,20 @@ export class CinemaHarnessRuntime {
     const readTool: AgentTool<any> = {
       name: "read",
       label: "Read File",
-      description: "Read a UTF-8 text file or inspect an image (PNG/JPG/WebP, auto-resized if >300KB) inside PROJECT_ROOT.",
+      description:
+        "Read a UTF-8 text file (with optional 1-based startLine/endLine pagination!) or inspect an image (PNG/JPG/WebP, auto-resized if >300KB) inside PROJECT_ROOT.",
       parameters: Type.Object({
         path: Type.String({ description: "Path relative to PROJECT_ROOT" }),
-        maxChars: Type.Optional(Type.Number({ description: "Max characters to return (default 16000)" })),
+        startLine: Type.Optional(Type.Number({ description: "1-based inclusive start line for paged reading" })),
+        endLine: Type.Optional(Type.Number({ description: "1-based inclusive end line for paged reading" })),
+        maxChars: Type.Optional(Type.Number({ description: "Max characters to return (default 16000, max 40000)" })),
       }),
       execute: async (_id, rawParams) => {
         const root = getRoot();
         if (!root) throw new Error("No active PROJECT_ROOT selected.");
-        const params = rawParams as { path: string; maxChars?: number };
-        const abs = path.isAbsolute(params.path) ? path.resolve(params.path) : path.resolve(root, params.path);
+        const params = rawParams as { path: string; startLine?: number; endLine?: number; maxChars?: number };
+        const { inside, abs } = resolveInsideProject(root, params.path);
+        if (!inside) throw new Error(`Path escapes PROJECT_ROOT: ${params.path}`);
         if (!fs.existsSync(abs)) {
           throw new Error(`File not found: ${params.path}`);
         }
@@ -3621,11 +4218,149 @@ export class CinemaHarnessRuntime {
             details: { path: params.path, kind: "image", compressed: img.compressed },
           };
         }
-        const txt = fs.readFileSync(abs, "utf-8");
-        const limit = Math.min(40000, Math.max(500, params.maxChars || 16000));
+        const paged = readProjectFilePaged(root, params);
         return {
-          content: [{ type: "text", text: txt.slice(0, limit) }],
-          details: { path: params.path, length: txt.length },
+          content: [{ type: "text", text: paged.text }],
+          details: {
+            path: params.path,
+            length: paged.totalChars,
+            totalLines: paged.totalLines,
+            startLine: paged.startLine,
+            endLine: paged.endLine,
+            truncated: paged.truncated,
+            readRangeKey: paged.readRangeKey,
+          },
+        };
+      },
+    };
+
+    const listDirTool: AgentTool<any> = {
+      name: "list_dir",
+      label: "List Directory",
+      description:
+        "Cross-platform directory listing inside PROJECT_ROOT (skips .git/venv/node_modules). Prefer this over bash ls/dir/Get-ChildItem.",
+      parameters: Type.Object({
+        path: Type.Optional(Type.String({ description: "Relative directory path (default '.')" })),
+        maxDepth: Type.Optional(Type.Number({ description: "Max recursion depth 1..5 (default 2)" })),
+        ext: Type.Optional(Type.String({ description: "Optional comma-separated extensions filter (e.g. '.py,.blend,.jpg')" })),
+        maxEntries: Type.Optional(Type.Number({ description: "Max entries to return (default 120, max 500)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const res = listProjectDir(root, rawParams as any);
+        const lines = res.entries.map((e) =>
+          e.kind === "dir" ? `[DIR]  ${e.rel}` : `[FILE] ${e.rel} (${e.bytes ?? 0} B)`,
+        );
+        if (res.truncated) lines.push("(...truncated; narrow path/ext or increase maxEntries)");
+        return {
+          content: [{ type: "text", text: lines.join("\n") || `(empty directory: ${res.baseRel})` }],
+          details: { count: res.entries.length, truncated: res.truncated },
+        };
+      },
+    };
+
+    const grepFilesTool: AgentTool<any> = {
+      name: "grep_files",
+      label: "Search Text in Project",
+      description:
+        "Cross-platform text/regex search inside PROJECT_ROOT with file paths and line numbers. Prefer this over bash grep/findstr/Select-String.",
+      parameters: Type.Object({
+        pattern: Type.String({ description: "Literal text or regular expression pattern to search for" }),
+        path: Type.Optional(Type.String({ description: "Relative file or directory to search (default '.')" })),
+        isRegex: Type.Optional(Type.Boolean({ description: "Treat pattern as RegExp (default false)" })),
+        caseSensitive: Type.Optional(Type.Boolean({ description: "Case-sensitive search (default false)" })),
+        includeExt: Type.Optional(Type.String({ description: "Optional comma-separated extension filter (e.g. '.py,.md,.json')" })),
+        maxMatches: Type.Optional(Type.Number({ description: "Max matching lines (default 60, max 200)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const res = grepProjectFiles(root, rawParams as any);
+        const lines = res.matches.map((m) => `${m.rel}:${m.line}: ${m.text}`);
+        if (res.truncated) lines.push("(...truncated; narrow path or pattern)");
+        return {
+          content: [
+            {
+              type: "text",
+              text: lines.length
+                ? lines.join("\n")
+                : `No matches found for "${(rawParams as any).pattern}" (scanned ${res.scannedFiles} files).`,
+            },
+          ],
+          details: { matchCount: res.matches.length, scannedFiles: res.scannedFiles, truncated: res.truncated },
+        };
+      },
+    };
+
+    const runBlenderTool: AgentTool<any> = {
+      name: "run_blender",
+      label: "Run Queued Headless Blender",
+      description:
+        "Structured headless Blender runner that ALWAYS routes through tools/q.py cpu|gpu -- blender -b -Y --factory-startup --python <script> with zero shell-quoting hazards. Prefer this over bash for build.py, core/check.py, core/assemble.py, and core/clash.py.",
+      parameters: Type.Object({
+        mode: Type.Union([Type.Literal("cpu"), Type.Literal("gpu")], {
+          description: "'cpu' for build/check/clash, 'gpu' for rendering stills/assemble",
+        }),
+        script: Type.String({ description: "Python script relative to PROJECT_ROOT (e.g. 'work/PLATFORM/build.py', 'core/check.py', 'core/assemble.py')" }),
+        args: Type.Optional(Type.Array(Type.String(), { description: "Arguments passed after '--' to the Python script" })),
+        prio: Type.Optional(Type.Boolean({ description: "Pass --prio to tools/q.py" })),
+        timeoutSec: Type.Optional(Type.Number({ description: "Timeout in seconds (default 300, max 900)" })),
+      }),
+      execute: async (_id, rawParams, signal) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const params = rawParams as { mode: "cpu" | "gpu"; script: string; args?: string[]; prio?: boolean; timeoutSec?: number };
+        const built = buildStructuredBlenderInvocation(root, role, params);
+        if (!built.ok) {
+          bot.guardrailBlocks += 1;
+          bot.currentRunGuardrailBlocks += 1;
+          this.pushEvent(bot, {
+            kind: "guardrail_blocked",
+            title: `BLOCKED · ${built.code}`,
+            body: built.reason,
+            meta: { tool: "run_blender", params },
+          });
+          this.emit("roster_updated", this.getRosterSummary());
+          throw new Error(built.reason);
+        }
+        const timeoutMs = Math.max(15_000, Math.min(900_000, Math.round((params.timeoutSec ?? 300) * 1000)));
+        const { stdout, stderr } = await execFileAsync(built.exe, built.argv, {
+          cwd: root,
+          timeout: timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          env: { ...process.env, PYTHONUTF8: "1", PYTHONUNBUFFERED: "1" },
+          signal,
+        });
+        const combined = [`$ ${built.display}`, stdout, stderr].filter(Boolean).join("\n").slice(0, 12000);
+        return {
+          content: [{ type: "text", text: combined }],
+          details: { command: built.display, mode: params.mode, script: params.script },
+        };
+      },
+    };
+
+    const boardMailTool: AgentTool<any> = {
+      name: "board_mail",
+      label: "Team Mailbox (board/inbox)",
+      description:
+        "Read or send atomic team messages in board/inbox/ (compatible with tools/msg.py without shell-quoting or unknown-sender errors). Actions: 'read', 'send', 'status'.",
+      parameters: Type.Object({
+        action: Type.Union([Type.Literal("read"), Type.Literal("send"), Type.Literal("status")]),
+        to: Type.Optional(Type.String({ description: "For 'send': recipient bot/area ID, comma-separated list, or 'ALL'" })),
+        message: Type.Optional(Type.String({ description: "For 'send': concise message text" })),
+        includeRead: Type.Optional(Type.Boolean({ description: "For 'read': include already-read messages (default false)" })),
+        mailbox: Type.Optional(Type.String({ description: "Optional mailbox name (defaults to your bot ID and assigned areas)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const root = getRoot();
+        if (!root) throw new Error("No active PROJECT_ROOT selected.");
+        const res = handleBoardMail(root, role, Array.from(this.bots.keys()), rawParams as any);
+        if (!res.ok) throw new Error(res.text);
+        return {
+          content: [{ type: "text", text: res.text }],
+          details: res.details,
         };
       },
     };
@@ -3752,10 +4487,43 @@ export class CinemaHarnessRuntime {
       },
     };
 
-    const baseTools: AgentTool<any>[] = [readTool, writeTool, editTool, bashTool, gateTool];
+    const baseTools: AgentTool<any>[] = [
+      readTool,
+      listDirTool,
+      grepFilesTool,
+      writeTool,
+      editTool,
+      runBlenderTool,
+      boardMailTool,
+      bashTool,
+      gateTool,
+    ];
     if (role.id !== "DIRECTOR") return baseTools;
 
-    // === 5 Exclusive DIRECTOR Hive-Orchestration Tools ===
+    // === 6 Exclusive DIRECTOR Hive-Orchestration Tools ===
+
+    const syncCrewToAreasTool: AgentTool<any> = {
+      name: "sync_crew_to_areas",
+      label: "Sync Crew Roster to Project Areas",
+      description:
+        "Synchronize crew bots, write path fences, and completion gates to config.json['scene_areas'] (or an explicit areas list). Call right after defining custom story areas in Phase 1 so builders match the film instead of legacy template areas.",
+      parameters: Type.Object({
+        areas: Type.Optional(Type.Array(Type.String(), { description: "Optional explicit area list; omit to read config.json['scene_areas']" })),
+        mode: Type.Optional(
+          Type.Union([Type.Literal("per-area"), Type.Literal("compact")], {
+            description: "'per-area' creates 1 specialist per area; 'compact' groups areas into BUILDER-A/B/C/...",
+          }),
+        ),
+      }),
+      execute: async (_id, rawParams) => {
+        const params = (rawParams || {}) as { areas?: string[]; mode?: "per-area" | "compact" };
+        const res = this.syncRosterToProjectAreas(params);
+        return {
+          content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+          details: res,
+        };
+      },
+    };
 
     const listCrewTool: AgentTool<any> = {
       name: "list_crew",
@@ -3866,12 +4634,13 @@ export class CinemaHarnessRuntime {
       name: "run_pipeline",
       label: "Run Controlled Pipeline Task",
       description:
-        "Execute a managed CinemaPipelineRunner task: doctor, check_area, greybox, clash, freeze, batch_test, batch_run, develop, audio_check, or encode.",
+        "Execute a managed CinemaPipelineRunner task: doctor, check_area, greybox, greybox_previs (Phase 2 animated clay MP4 for human approval), clash, freeze, batch_test, batch_run, develop, audio_check, or encode.",
       parameters: Type.Object({
         taskId: Type.Union([
           Type.Literal("doctor"),
           Type.Literal("check_area"),
           Type.Literal("greybox"),
+          Type.Literal("greybox_previs"),
           Type.Literal("clash"),
           Type.Literal("freeze"),
           Type.Literal("batch_test"),
@@ -3882,8 +4651,9 @@ export class CinemaHarnessRuntime {
         ]),
         area: Type.Optional(Type.String({ description: "Area name for check_area (e.g. SHELL)" })),
         frames: Type.Optional(Type.String({ description: "Comma-separated frames for greybox/clash" })),
-        spp: Type.Optional(Type.Number({ description: "Samples per pixel for greybox/batch_run" })),
-        scale: Type.Optional(Type.Number({ description: "Resolution scale % for greybox/batch_run" })),
+        step: Type.Optional(Type.Number({ description: "Frame sampling step for greybox_previs (auto ~120 frames if omitted)" })),
+        spp: Type.Optional(Type.Number({ description: "Samples per pixel for greybox/greybox_previs/batch_run" })),
+        scale: Type.Optional(Type.Number({ description: "Resolution scale % for greybox/greybox_previs/batch_run" })),
         tag: Type.Optional(Type.String({ description: "Snapshot tag for freeze" })),
         allowGrey: Type.Optional(Type.Boolean({ description: "Pass --allow-grey to freeze" })),
         preview: Type.Optional(Type.Boolean({ description: "Pass --preview to encode" })),
@@ -3926,6 +4696,7 @@ export class CinemaHarnessRuntime {
     return [
       ...baseTools,
       listCrewTool,
+      syncCrewToAreasTool,
       dispatchBotTool,
       waitBotsTool,
       readDispatchOutputTool,
@@ -4043,6 +4814,16 @@ export class CinemaHarnessRuntime {
         const a = (event.args || {}) as Record<string, any>;
         if (event.toolName === "bash" && a.command) {
           bot.liveActivity = `运行命令: ${String(a.command).replace(/\s+/g, " ").slice(0, 90)}`;
+        } else if (event.toolName === "run_blender" && a.script) {
+          bot.liveActivity = `Blender (${a.mode || "cpu"}): ${String(a.script).slice(0, 80)}`;
+        } else if (event.toolName === "board_mail") {
+          bot.liveActivity = `站内信 (${a.action || "read"}${a.to ? ` -> ${a.to}` : ""})`;
+        } else if (event.toolName === "list_dir") {
+          bot.liveActivity = `列目录: ${String(a.path || ".").slice(0, 80)}`;
+        } else if (event.toolName === "grep_files" && a.pattern) {
+          bot.liveActivity = `搜索文本: ${String(a.pattern).slice(0, 70)}`;
+        } else if (event.toolName === "sync_crew_to_areas") {
+          bot.liveActivity = "按 config.json 同步剧组区域与围栏...";
         } else if ((event.toolName === "read" || event.toolName === "write" || event.toolName === "edit") && a.path) {
           bot.liveActivity = `${event.toolName}: ${String(a.path).slice(0, 90)}`;
         } else if (event.toolName === "dispatch_bot" && a.botId) {

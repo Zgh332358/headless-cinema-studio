@@ -325,6 +325,7 @@ export interface ProjectSnapshot {
     frozenScene: string | null;
     approved: boolean;
     stopped: boolean;
+    greyboxPrevisRel?: string | null;
     exrCount: number;
     developedCount: number;
     totalFrames: number;
@@ -338,6 +339,7 @@ export interface ProjectSnapshot {
     current: number;
     labels: string[];
     greyboxReady: boolean;
+    greyboxApproved?: boolean;
     allChecksPass: boolean;
     frozen: boolean;
     approved: boolean;
@@ -402,6 +404,7 @@ export type PipelineTaskId =
   | "doctor"
   | "check_area"
   | "greybox"
+  | "greybox_previs"
   | "clash"
   | "freeze"
   | "batch_test"

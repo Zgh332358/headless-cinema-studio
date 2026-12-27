@@ -232,6 +232,7 @@ export interface ProjectSnapshot {
     frozenScene: string | null;
     approved: boolean;
     stopped: boolean;
+    greyboxPrevisRel: string | null;
     exrCount: number;
     developedCount: number;
     totalFrames: number;
@@ -245,6 +246,7 @@ export interface ProjectSnapshot {
     current: number;
     labels: string[];
     greyboxReady: boolean;
+    greyboxApproved: boolean;
     allChecksPass: boolean;
     frozen: boolean;
     approved: boolean;
@@ -327,9 +329,9 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
       stills: [],
       comparePairs: [],
       audio: { wavRel: null, specRel: null, lufs: null, truePeak: null },
-      render: { frozenScene: null, approved: false, stopped: false, exrCount: 0, developedCount: 0, totalFrames: 450, videos: [] },
+      render: { frozenScene: null, approved: false, stopped: false, greyboxPrevisRel: null, exrCount: 0, developedCount: 0, totalFrames: 450, videos: [] },
       queue: { gpuLocked: false, cpuLocked: false },
-      phase: { current: 0, labels, greyboxReady: false, allChecksPass: false, frozen: false, approved: false, finalVideoReady: false },
+      phase: { current: 0, labels, greyboxReady: false, greyboxApproved: false, allChecksPass: false, frozen: false, approved: false, finalVideoReady: false },
       gpu,
     };
   }
@@ -527,7 +529,7 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
     countExt(path.join(root, "render", "developed"), ".jpg");
 
   const videos: ProjectSnapshot["render"]["videos"] = [];
-  for (const dirRel of ["render", "docs/showcase"]) {
+  for (const dirRel of ["render", "docs/showcase", "stills", "stills/greybox"]) {
     const d = path.join(root, dirRel);
     if (!fs.existsSync(d)) continue;
     for (const f of fs.readdirSync(d)) {
@@ -542,13 +544,22 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
     }
   }
 
+  const greyboxPrevisRel = has("stills/greybox_previs.mp4")
+    ? "stills/greybox_previs.mp4"
+    : has("stills/greybox/previs.mp4")
+      ? "stills/greybox/previs.mp4"
+      : has("render/greybox_previs.mp4")
+        ? "render/greybox_previs.mp4"
+        : null;
+  const greyboxApproved = has("board/GREYBOX_APPROVED");
+
   const gpuLocked = isQueueKindLocked(root, "gpu");
   const cpuLocked = isQueueKindLocked(root, "cpu");
 
-  const greyboxReady = has("stills/greybox/sheet.jpg") || has("core/camera.json");
+  const greyboxReady = has("stills/greybox/sheet.jpg") || Boolean(greyboxPrevisRel) || has("core/camera.json");
   const allChecksPass = checks.length > 0 && checks.every((c) => c.status === "PASS" || c.status === "WARN");
   const frozen = Boolean(frozenScene && has(`render/${frozenScene}/FROZEN.json`));
-  const finalVideoReady = videos.length > 0;
+  const finalVideoReady = videos.some((v) => !v.name.toLowerCase().includes("greybox"));
 
   let currentPhase = 0;
   if (exists && fs.existsSync(cfgPath)) currentPhase = 1;
@@ -582,6 +593,7 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
       frozenScene,
       approved,
       stopped,
+      greyboxPrevisRel,
       exrCount,
       developedCount,
       totalFrames: frames,
@@ -592,6 +604,7 @@ export async function inspectProject(projectRoot: string): Promise<ProjectSnapsh
       current: currentPhase,
       labels,
       greyboxReady,
+      greyboxApproved,
       allChecksPass,
       frozen,
       approved,

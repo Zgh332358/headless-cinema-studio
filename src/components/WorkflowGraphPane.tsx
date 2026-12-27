@@ -42,6 +42,7 @@ interface WorkflowGraphPaneProps {
   onAbortBot: (botId: string) => Promise<void>;
   onUpdateConcurrency: (patch: { maxConcurrentDispatches?: number }) => Promise<boolean>;
   onSwitchPreset: (preset: CrewPresetId) => Promise<void>;
+  onSyncRosterAreas?: () => Promise<void>;
   onSelectStageTab: (tab: string) => void;
   onRefreshState: () => Promise<void>;
 }
@@ -113,6 +114,7 @@ export function WorkflowGraphPane({
   onAbortBot,
   onUpdateConcurrency,
   onSwitchPreset,
+  onSyncRosterAreas,
   onSelectStageTab,
   onRefreshState,
 }: WorkflowGraphPaneProps) {
@@ -349,6 +351,16 @@ export function WorkflowGraphPane({
                 {L("7人", "7-Agent")}
               </button>
             </div>
+            {onSyncRosterAreas && (
+              <button
+                type="button"
+                onClick={() => void onSyncRosterAreas()}
+                title={L("按当前项目 config.json['scene_areas'] 自动同步建景剧组、写路径白名单与完工门禁", "Sync builder bots, write fences, and completion gates to config.json['scene_areas']")}
+                className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-[#282523] bg-[#0d0c0c] px-2 font-mono-code text-[10px] text-[#c7c3bc] transition-colors hover:border-[#d89b60]/50 hover:text-[#eceae6] cursor-pointer"
+              >
+                {L("同步区域", "Sync Areas")}
+              </button>
+            )}
             <Button
               size="icon"
               variant="ghost"

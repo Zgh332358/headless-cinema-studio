@@ -222,6 +222,170 @@ export function createCustomBuilderRole(input: AddBuilderBotInput): BotRole {
   };
 }
 
+/** Core specialist roles kept across every film story regardless of custom `scene_areas`. */
+export const CORE_STORY_INDEPENDENT_IDS = new Set([
+  "WRITER",
+  "DIRECTOR",
+  "ASM",
+  "LIGHT",
+  "CAMERA",
+  "VISION",
+  "SOUND",
+  "CRITIC",
+]);
+
+/** Built-in backyard-house template area IDs (used to detect custom story `scene_areas`). */
+export const TEMPLATE_DEFAULT_AREAS = new Set([
+  "SHELL",
+  "DOOR",
+  "EXTERIOR",
+  "LIVING",
+  "KITCHEN",
+  "PROPS",
+  "LAWN",
+  "TREES",
+  "TREES_YARD",
+  "PLANTS",
+  "YARD",
+  "HORIZON",
+  "LIFE",
+  "BODY",
+  "BODYANIM",
+  "LIGHT",
+  "CAMERA",
+]);
+
+export function readProjectSceneAreas(projectRoot: string): string[] {
+  if (!projectRoot) return [];
+  const cfgPath = path.join(projectRoot, "config.json");
+  if (!fs.existsSync(cfgPath)) return [];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+    if (!Array.isArray(cfg?.scene_areas)) return [];
+    return Array.from(
+      new Set(
+        cfg.scene_areas
+          .map((s: unknown) => String(s || "").trim().toUpperCase().replace(/[^A-Z0-9_]/g, ""))
+          .filter(Boolean),
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function hasCustomSceneAreas(sceneAreas: string[]): boolean {
+  if (sceneAreas.length === 0) return false;
+  return sceneAreas.some((a) => !TEMPLATE_DEFAULT_AREAS.has(a));
+}
+
+const COMPACT_ACCENTS = ["#a78bfa", "#34d399", "#4ade80", "#d89b60", "#38bdf8", "#f472b6"];
+
+/**
+ * Generate a project-aligned crew roster from `config.json["scene_areas"]` so custom film stories
+ * (e.g. metro station, sci-fi corridor, rooftop rain) get exact area builders, Path Fences, and
+ * Completion Gates without dragging 14 unused suburban-house template bots.
+ */
+export function buildRolesForProjectAreas(
+  sceneAreas: string[],
+  preset: CrewPresetId,
+  packId = "blender-pov",
+  mode?: "per-area" | "compact",
+): BotRole[] {
+  const cleanAreas = Array.from(
+    new Set(sceneAreas.map((a) => a.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "")).filter(Boolean)),
+  );
+  const baseRoster = loadPackRoster(packId, preset);
+  if (cleanAreas.length === 0) return baseRoster;
+
+  const effectiveMode: "per-area" | "compact" = mode || (preset === "compact-7" ? "compact" : "per-area");
+  const areaSet = new Set(cleanAreas);
+  const builtinById = new Map(getAllBuiltinRoles(packId).map((r) => [r.id.toUpperCase(), r]));
+
+  // Keep story-independent core roles (omitting CAMERA if not in compact or if not needed; keep all core in preset)
+  const coreRoles: BotRole[] = [];
+  for (const r of baseRoster) {
+    if (CORE_STORY_INDEPENDENT_IDS.has(r.id.toUpperCase())) {
+      const cloned = structuredClone(r);
+      // If LIGHT is in sceneAreas, keep LIGHT's blender_check; if not, keep LIGHT as advisory lighting role
+      if (cloned.id === "LIGHT" && !areaSet.has("LIGHT")) {
+        cloned.areas = [];
+        cloned.requiredGate = "none";
+      }
+      if (cloned.id === "CAMERA" && !areaSet.has("CAMERA")) {
+        cloned.areas = [];
+        cloned.requiredGate = "none";
+      }
+      coreRoles.push(cloned);
+    }
+  }
+
+  // Non-LIGHT / non-CAMERA scene areas need zone builders
+  const zoneAreas = cleanAreas.filter((a) => a !== "LIGHT" && a !== "CAMERA");
+  const zoneRoles: BotRole[] = [];
+
+  if (effectiveMode === "compact") {
+    // Group up to 2 areas per builder: BUILDER-A, BUILDER-B, BUILDER-C, ...
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const chunkSize = zoneAreas.length <= 3 ? 1 : 2;
+    let groupIdx = 0;
+    for (let i = 0; i < zoneAreas.length; i += chunkSize) {
+      const chunk = zoneAreas.slice(i, i + chunkSize);
+      const letter = letters[groupIdx] || String(groupIdx + 1);
+      const id = `BUILDER-${letter}`;
+      const existingCompact = baseRoster.find((r) => r.id === id);
+      zoneRoles.push({
+        id,
+        name: `建景 ${letter} 组`,
+        title: `区域建模 · ${chunk.join(" + ")}`,
+        department: "house",
+        wave: 2,
+        upstreamIds: ["DIRECTOR", ...(areaSet.has("LIGHT") ? ["LIGHT"] : [])],
+        outputArtifacts: chunk.map((a) => `publish/${a}.blend`),
+        isAdversarialSubAgent: true,
+        isCustom: !existingCompact,
+        avatar: letter,
+        accent: existingCompact?.accent || COMPACT_ACCENTS[groupIdx % COMPACT_ACCENTS.length],
+        areas: chunk,
+        modelTier: "fast",
+        skillName: "hc-zone-builder",
+        budgetUsd: Number(Math.max(0.6, chunk.length * 0.45).toFixed(2)),
+        requiredGate: "blender_check",
+        allowedWritePrefixes: buildAreaWritePrefixes(chunk),
+        description: `按项目 config.json 自动绑定的区域建景小组，负责：${chunk.join("、")}`,
+      });
+      groupIdx += 1;
+    }
+  } else {
+    // per-area mode: 1 specialist builder per area
+    zoneAreas.forEach((area, idx) => {
+      const builtin = builtinById.get(area);
+      if (builtin && builtin.skillName === "hc-zone-builder") {
+        zoneRoles.push(structuredClone(builtin));
+      } else {
+        zoneRoles.push(
+          createCustomBuilderRole({
+            id: area,
+            name: `${area} 建景`,
+            areas: [area],
+            budgetUsd: 0.65,
+            accent: COMPACT_ACCENTS[idx % COMPACT_ACCENTS.length],
+            description: `按项目 config.json 自动生成的专职区域建景角色，负责 ${area} 建模、材质做旧与体检发布`,
+          }),
+        );
+      }
+    });
+  }
+
+  // Update ASM upstreamIds if present
+  const allRoles = [...coreRoles, ...zoneRoles];
+  const asm = allRoles.find((r) => r.id === "ASM");
+  if (asm) {
+    asm.upstreamIds = ["DIRECTOR", ...zoneRoles.map((z) => z.id), ...(areaSet.has("LIGHT") ? ["LIGHT"] : [])];
+  }
+  return allRoles;
+}
+
 export function loadRoleSkillPrompt(role: BotRole, projectRoot: string, packId = "blender-pov"): string {
   const packDir = resolvePackDir(packId);
   if (packDir) {

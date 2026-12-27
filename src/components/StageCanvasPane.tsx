@@ -50,6 +50,7 @@ interface StageCanvasPaneProps {
   onAbortBot: (botId: string) => Promise<void>;
   onUpdateConcurrency: (patch: { maxConcurrentDispatches?: number }) => Promise<boolean>;
   onSwitchPreset: (preset: CrewPresetId) => Promise<void>;
+  onSyncRosterAreas?: () => Promise<void>;
   onSelectStageTab: (tab: string) => void;
   onRefreshState: () => Promise<void>;
   onLoadProject: (path: string) => Promise<void>;
@@ -62,6 +63,7 @@ interface StageCanvasPaneProps {
 const DEFAULT_PIPELINE_CATALOG: PipelineTaskCatalogItem[] = [
   { id: "doctor", label: "环境体检", description: "运行 tools/doctor.py 检查 GPU/Blender/FFmpeg/Python" },
   { id: "greybox", label: "合帧静帧", description: "通过 q.py gpu 运行 core/assemble.py 渲染关键帧预览" },
+  { id: "greybox_previs", label: "动态灰盒 MP4", description: "Phase 2 低清白模采样序列并压制 stills/greybox_previs.mp4 供人工审批" },
   { id: "clash", label: "穿模检查", description: "零 GPU 跨区 BVH 穿模与相机视距校验 (core/clash.py)" },
   { id: "audio_check", label: "音频盲审", description: "校验 audio/mix.wav 响度并生成 STFT 频谱图" },
   { id: "freeze", label: "冻结快照", description: "锁定全部资产为不可变快照 (render/freeze.py)" },
@@ -388,6 +390,7 @@ export function StageCanvasPane({
   onAbortBot,
   onUpdateConcurrency,
   onSwitchPreset,
+  onSyncRosterAreas,
   onSelectStageTab,
   onRefreshState,
   onLoadProject,
@@ -457,6 +460,7 @@ export function StageCanvasPane({
             onAbortBot={onAbortBot}
             onUpdateConcurrency={onUpdateConcurrency}
             onSwitchPreset={onSwitchPreset}
+            onSyncRosterAreas={onSyncRosterAreas}
             onSelectStageTab={onSelectStageTab}
             onRefreshState={onRefreshState}
           />
@@ -904,6 +908,16 @@ export function StageCanvasPane({
                       <div className="font-mono-code text-[10px] text-[#66635e]">FROZEN SNAPSHOT</div>
                       <div className="mt-0.5 font-mono-code text-[11.5px] text-[#eceae6]">
                         {project.render.frozenScene || "none"}
+                      </div>
+                    </div>
+                    <div className="rounded-[4px] border border-[#22201f] bg-[#111010] px-3 py-2">
+                      <div className="font-mono-code text-[10px] text-[#66635e]">board/GREYBOX_APPROVED</div>
+                      <div className="mt-0.5 font-mono-code text-[11.5px]">
+                        {project.phase.greyboxApproved ? (
+                          <span className="text-[#77c991]">APPROVED ✓</span>
+                        ) : (
+                          <span className="text-[#dfb16f]">PENDING</span>
+                        )}
                       </div>
                     </div>
                     <div className="rounded-[4px] border border-[#22201f] bg-[#111010] px-3 py-2">

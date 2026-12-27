@@ -8,7 +8,9 @@ interface StatusFooterProps {
   roster: RosterSummary | null;
   hostInfo: HostInfo | null;
   hostOnline: boolean;
-  onGateAction: (action: "approve_render" | "revoke_render" | "stop_render" | "clear_stop") => Promise<void>;
+  onGateAction: (
+    action: "approve_greybox" | "revoke_greybox" | "approve_render" | "revoke_render" | "stop_render" | "clear_stop",
+  ) => Promise<void>;
   onReconnectHost: () => Promise<void>;
 }
 
@@ -31,6 +33,7 @@ export function StatusFooter({
   const gpu = project?.gpu;
   const vramPct =
     gpu && gpu.vramTotalMb > 0 ? Math.min(100, Math.round((gpu.vramUsedMb / gpu.vramTotalMb) * 100)) : 0;
+  const greyboxApproved = Boolean(project?.phase.greyboxApproved);
   const approved = Boolean(project?.render.approved);
   const stopped = Boolean(project?.render.stopped);
 
@@ -111,6 +114,24 @@ export function StatusFooter({
       <div className="flex shrink-0 items-center gap-3">
         {project?.exists && (
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onGateAction(greyboxApproved ? "revoke_greybox" : "approve_greybox")}
+              title={
+                greyboxApproved
+                  ? L("点击撤销 Phase 2 灰盒放行（删除 board/GREYBOX_APPROVED）", "Click to revoke Phase 2 greybox approval (remove board/GREYBOX_APPROVED)")
+                  : L("审看动态灰盒预演后点击放行 Phase 3 建景（写入 board/GREYBOX_APPROVED）", "Approve Phase 2 greybox previs to unlock Phase 3 builders (write board/GREYBOX_APPROVED)")
+              }
+              className={cn(
+                "rounded-[3px] border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer",
+                greyboxApproved
+                  ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991] hover:bg-[#63b97f]/20"
+                  : "border-[#d89b60]/30 bg-[#d89b60]/[0.07] text-[#dfb16f] hover:border-[#d89b60]/60 hover:text-[#f2cfa0]",
+              )}
+            >
+              {greyboxApproved ? "GREYBOX ✓" : "GREYBOX OK"}
+            </button>
+
             <button
               type="button"
               onClick={() => onGateAction(approved ? "revoke_render" : "approve_render")}

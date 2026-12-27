@@ -74,6 +74,7 @@ const PIPELINE_LABEL_EN: Record<PipelineTaskId, string> = {
   doctor: "Env Doctor",
   check_area: "Area QA Check",
   greybox: "Greybox Stills",
+  greybox_previs: "Greybox Previs MP4",
   clash: "BVH Clash Check",
   audio_check: "Audio STFT QA",
   freeze: "Freeze Snapshot",

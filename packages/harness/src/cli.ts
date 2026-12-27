@@ -86,6 +86,8 @@ Usage:
   hc pipeline <taskId> [--dir <path>] [--area X] [--tag v1] [--frames 1,120] [--spp 24] [--scale 50]
   hc bots [--dir <path>] [--json]
   hc bot-add <ID> --name <名称> --areas <A,B> [--budget 0.35] [--dir <path>]
+  hc sync-crew [--dir <path>] [--mode compact|per-area] [--areas A,B,C]
+  hc approve-greybox [--dir <path>] [--revoke]
   hc test-guardrails [--bot BUILDER-A] [--dir <path>]
   hc run "<prompt>" [--bot DIRECTOR] [--dir <path>] [--provider ...] [--model ...] [--base-url ...]
 
@@ -480,6 +482,42 @@ async function main(): Promise<void> {
     case "bot-add":
       code = await cmdBotAdd(positionals, flags);
       break;
+    case "sync-crew": {
+      const dir = resolveDirArg(flags);
+      const modeRaw = flagStr(flags, "mode");
+      const mode = modeRaw === "compact" || modeRaw === "per-area" ? modeRaw : undefined;
+      const areasRaw = flagStr(flags, "areas");
+      const areas = areasRaw ? areasRaw.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+      const runtime = new CinemaHarnessRuntime(dir, { persist: true, watchFiles: false });
+      try {
+        const res = runtime.syncRosterToProjectAreas({ areas, mode });
+        console.log(JSON.stringify(res, null, 2));
+        code = res.ok ? 0 : 1;
+      } finally {
+        runtime.dispose();
+      }
+      break;
+    }
+    case "approve-greybox": {
+      const dir = resolveDirArg(flags);
+      if (!dir || !fs.existsSync(dir)) {
+        console.error(`Project directory not found: ${dir}`);
+        code = 1;
+        break;
+      }
+      const boardDir = path.join(dir, "board");
+      fs.mkdirSync(boardDir, { recursive: true });
+      const marker = path.join(boardDir, "GREYBOX_APPROVED");
+      if (flagBool(flags, "revoke")) {
+        if (fs.existsSync(marker)) fs.unlinkSync(marker);
+        console.log(`Removed ${marker}`);
+      } else {
+        fs.writeFileSync(marker, `Greybox approved via hc CLI at ${new Date().toISOString()}\n`, "utf-8");
+        console.log(`Approved Phase 2 greybox: ${marker}`);
+      }
+      code = 0;
+      break;
+    }
     case "test-guardrails":
       code = await cmdTestGuardrails(flags);
       break;

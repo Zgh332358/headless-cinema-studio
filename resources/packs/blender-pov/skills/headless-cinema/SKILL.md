@@ -46,8 +46,8 @@ You are the **Master Orchestrator (`MANAGER` / `ASM`)**. Your job is to enforce 
    **GATE**: Blender (`4.2+` or `5.x`), FFmpeg (`libx264`, `aac`), OpenEXR, NumPy/SciPy/OpenCV, and `pyloudnorm` MUST be detected. If any dependency is missing, stop and fix or report the blocker—do NOT proceed blindly.
 
 ### Phase 1 — Story, Coordinates & Real CC0 Asset Pre-Fetch
-1. Read `CONTRACT.md`, `config.json`, `core/layout.py`, `core/camera_v0.py`.
-2. If adapting to a custom story, update `config.json`, `core/layout.py`, `core/ground.py`, `core/camera_v0.py`, and `briefs/team10/` BEFORE dispatching any subagent.
+1. Read `CONTRACT.md`, `config.json`, `core/layout.py`, `core/camera_v0.py` (use paged `read(path, startLine, endLine)` for long files, `list_dir` / `grep_files` instead of shell `ls`/`grep`).
+2. If adapting to a custom story, update `config.json` (`scene_areas`, `area_bounds`, `area_budgets`), `core/layout.py`, `core/ground.py`, `core/camera_v0.py`, and `briefs/team10/`, then immediately call **`sync_crew_to_areas()`** so builder bots, Path Fences, and Completion Gates match your film's exact `scene_areas`.
 3. Generate camera & event timeline:
    ```powershell
    .\venv\Scripts\python.exe core\camera_v0.py
@@ -58,13 +58,14 @@ You are the **Master Orchestrator (`MANAGER` / `ASM`)**. Your job is to enforce 
    .\venv\Scripts\python.exe tools\fetch_scene_assets.py
    ```
 
-### Phase 2 — Greybox Trajectory Verification Gate
-1. Render greybox keyframes (missing `publish/*.blend` automatically fall back to greyboxes):
-   ```powershell
-   .\venv\Scripts\python.exe tools\q.py gpu -- blender -b -Y --factory-startup --python core\assemble.py -- --frames 1,120,240,360,450 --scale 50 --spp 16 --out stills\greybox
-   .\venv\Scripts\python.exe tools\sheet.py stills\greybox stills\greybox\sheet.jpg
-   ```
-2. **MANDATORY VISUAL CHECK**: Open `stills/greybox/sheet.jpg` and verify camera direction, framing, doorway pass-through, and eye height. Fix any yaw/position bug in `core/camera_v0.py` BEFORE dispatching subagents.
+### Phase 2 — Greybox Trajectory Verification & Human Sign-Off Gate
+1. Render both keyframe contact sheet AND the fast animated clay previs MP4 (`stills/greybox_previs.mp4`):
+   - Call `run_pipeline(taskId="greybox_previs")` (renders clay sampled sequence via `q.py gpu` and encodes `stills/greybox_previs.mp4`).
+   - Also run `run_pipeline(taskId="greybox")` + `tools/sheet.py stills/greybox stills/greybox/sheet.jpg`.
+2. **MANDATORY VISUAL CHECK + HUMAN SIGN-OFF (`board/GREYBOX_APPROVED`)**:
+   - Inspect `stills/greybox/sheet.jpg` and verify camera trajectory, wall/roof enclosure, stair slopes, doorway pass-through, and street landing.
+   - Present `stills/greybox_previs.mp4` to the human operator and wait for them to click **GREYBOX OK** (creating `board/GREYBOX_APPROVED`).
+   - **CODE-ENFORCED LOCK**: Never write `board/GREYBOX_APPROVED` yourself; Phase 3 zone-builder dispatches are hard-blocked until human sign-off.
 
 ### Phase 3 — Role-Bound Subagent Dispatch (Cost-Optimized 1 + 6 Roster)
 Spawn subagents using the **Mandatory Dispatch Contract** below. Every subagent MUST be explicitly bound to its matching Skill:

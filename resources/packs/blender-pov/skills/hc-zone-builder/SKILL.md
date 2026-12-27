@@ -25,15 +25,18 @@ You are a **Scene Zone Builder Subagent** assigned to one or more specific `<ARE
 
 ## 2. Mandatory Pre-Flight Checklist (Before Writing 1 Line of Code)
 
+> **Tooling Efficiency Rule**: Prefer structured Harness tools over raw shell commands:
+> - Use `read(path, startLine, endLine)` for long files instead of re-reading full 40KB files.
+> - Use `list_dir` and `grep_files` instead of `ls`/`dir`/`grep`/`findstr`.
+> - Use `run_blender(mode="cpu"|"gpu", script=..., args=[...])` instead of hand-quoting `tools/q.py ... -- blender ...` in `bash`.
+> - Use `board_mail(action="read"|"send"|"status", ...)` instead of shell-quoting `tools/msg.py`.
+
 Execute these reads in order BEFORE writing `work/<AREA>/build.py`:
 1. Read `CONTRACT.md` and `config.json` (note your exact `area_bounds` and `area_budgets`!).
 2. Read `core/layout.py`, `core/ground.py`, and `core/wind.py`.
 3. Read your role brief under `briefs/team10/` (or `briefs/`).
-4. Check mailbox for any `CRITIC` / `MANAGER` / neighbor instructions:
-   ```powershell
-   .\venv\Scripts\python.exe tools\msg.py read <AREA>
-   ```
-5. Inspect available real assets in `assets/ph/`, `assets/acg/`, `assets/art/` so you reuse existing downloaded 2K/4K CC0 scans & PBR sets instead of inventing bare primitives.
+4. Check mailbox via `board_mail(action="read")` (or `tools/msg.py read <AREA>`).
+5. Inspect available real assets via `list_dir(path="assets")` so you reuse existing downloaded 2K/4K CC0 scans & PBR sets instead of inventing bare primitives.
 
 ---
 

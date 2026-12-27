@@ -46,8 +46,8 @@ const WAVE_META: { wave: number; code: string; label: string; subtitle: string; 
     wave: 1,
     code: "W1",
     label: "导演拆解与定标",
-    subtitle: "分镜契约 · 坐标 · 光照与相机主轴",
-    keyArtifacts: ["CONTRACT.md", "core/layout.py"],
+    subtitle: "分镜契约 · 坐标 · 光照与动态灰盒审批",
+    keyArtifacts: ["CONTRACT.md", "core/layout.py", "board/GREYBOX_APPROVED"],
   },
   {
     wave: 2,
@@ -378,6 +378,7 @@ export function buildWorkflowGraph(
       if (label === "script/SCREENPLAY.md") ready = screenplayExists;
       else if (label === "CONTRACT.md") ready = hasRoot && fs.existsSync(path.join(projectRoot, "CONTRACT.md"));
       else if (label === "core/layout.py") ready = hasRoot && fs.existsSync(path.join(projectRoot, "core", "layout.py"));
+      else if (label === "board/GREYBOX_APPROVED") ready = Boolean(project?.phase.greyboxApproved) || (hasRoot && fs.existsSync(path.join(projectRoot, "board", "GREYBOX_APPROVED")));
       else if (label === "publish/*.blend") ready = Boolean(project?.checks.some((c) => c.blendExists));
       else if (label === "audio/mix.wav") ready = Boolean(project?.audio.wavRel);
       else if (label === "core/eye.json") ready = hasRoot && fs.existsSync(path.join(projectRoot, "core", "eye.json"));

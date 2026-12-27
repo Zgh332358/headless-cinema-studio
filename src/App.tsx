@@ -527,15 +527,18 @@ export default function App() {
   };
 
   const handleGateAction = async (
-    action: "approve_render" | "revoke_render" | "stop_render" | "clear_stop",
+    action: "approve_greybox" | "revoke_greybox" | "approve_render" | "revoke_render" | "stop_render" | "clear_stop",
   ) => {
-    const res = await apiJson<{ ok: boolean; project?: ProjectSnapshot }>("/api/gate", {
+    const res = await apiJson<{ ok: boolean; project?: ProjectSnapshot; workflow?: WorkflowGraphSnapshot }>("/api/gate", {
       method: "POST",
       body: JSON.stringify({ action }),
     });
     if (res.ok && res.project) {
       setProject(res.project);
+      if (res.workflow) setWorkflow(res.workflow);
       const labelMap = {
+        approve_greybox: "已写入 board/GREYBOX_APPROVED，Phase 3 建景已放行",
+        revoke_greybox: "已撤销灰盒放行（board/GREYBOX_APPROVED 已移除）",
         approve_render: "已写入 render/APPROVED，批渲已放行",
         revoke_render: "已撤销批渲放行（render/APPROVED 已移除）",
         stop_render: "已写入 render/STOP，批渲将在本批次后安全停止",
@@ -801,6 +804,39 @@ export default function App() {
     }
   };
 
+  const handleSyncRosterAreas = async () => {
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        areas?: string[];
+        count?: number;
+        added?: string[];
+        pruned?: string[];
+        roster?: RosterSummary;
+        workflow?: WorkflowGraphSnapshot;
+        error?: string;
+      }>("/api/roster/sync-areas", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        if (res.roster) setRoster(res.roster);
+        if (res.workflow) setWorkflow(res.workflow);
+        if (res.roster && !res.roster.bots.some((b) => b.role.id === activeBotId)) {
+          setActiveBotId("DIRECTOR");
+          await fetchBotEvents("DIRECTOR");
+        }
+        toast.success(
+          `已按项目 config.json 同步剧组（${res.areas?.length ?? 0} 个区域，共 ${res.count ?? 0} 个 Agent，清理 ${res.pruned?.length ?? 0} 个闲置模板角色）`,
+        );
+      } else {
+        toast.warning(res.error || "当前项目 config.json 未配置 scene_areas");
+      }
+    } catch {
+      toast.error("按项目区域同步剧组失败");
+    }
+  };
+
   const handleOpenBotConfig = useCallback(
     (botId: string) => {
       if (!roster?.bots.some((b) => b.role.id === botId)) {
@@ -915,6 +951,7 @@ export default function App() {
               onAbortBot={handleAbortBot}
               onUpdateConcurrency={handleUpdateConcurrency}
               onSwitchPreset={handleSwitchPreset}
+              onSyncRosterAreas={handleSyncRosterAreas}
               onSelectStageTab={setActiveStageTab}
               onRefreshState={refreshState}
               onLoadProject={handleLoadProject}

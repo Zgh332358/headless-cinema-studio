@@ -26,11 +26,14 @@ export function checkPathFence(projectRoot: string, role: BotRole, targetPath: s
   const normRel = rel.replace(/^\.\//, "");
   const lowerRel = normRel.toLowerCase();
 
-  if (lowerRel === "render/approved") {
+  if (lowerRel === "render/approved" || lowerRel === "board/greybox_approved") {
+    const isGrey = lowerRel === "board/greybox_approved";
     return {
       ok: false,
       code: "PATH_FENCE_APPROVAL_LOCK",
-      reason: `[写路径围栏已拦截] ${normRel} 为人工批渲放行门禁，禁止任何 Agent（含总控导演）自行写入，必须由人类操作员在控制台点击「批准批渲」或调用 /api/gate 放行。`,
+      reason: isGrey
+        ? `[写路径围栏已拦截] ${normRel} 为 Phase 2 动态灰盒人工签字门禁，禁止任何 Agent（含总控导演）自行写入，必须由人类操作员在控制台审看预演视频后点击「批准灰盒」放行。`
+        : `[写路径围栏已拦截] ${normRel} 为人工批渲放行门禁，禁止任何 Agent（含总控导演）自行写入，必须由人类操作员在控制台点击「批准批渲」或调用 /api/gate 放行。`,
       details: { role: role.id, rel: normRel },
     };
   }
@@ -138,16 +141,16 @@ export function checkCommandFence(role: BotRole, command: string): GuardrailResu
     };
   }
 
-  // Block shell-level writes to render/APPROVED (must only be created by human operator via UI/API)
+  // Block shell-level writes to render/APPROVED and board/GREYBOX_APPROVED (human operator only)
   if (
-    /(?:>|>>|\b(?:set-content|add-content|out-file|new-item|touch|tee|copy|cp|move|mv|sc|ni)\b)[^;\n]*render[\\/]+approved\b/i.test(cmd) ||
-    /open\([^)]*render[\\/]+approved[^)]*['"][wa+]/i.test(cmd) ||
-    /write_(?:text|bytes)\([^)]*render[\\/]+approved/i.test(cmd)
+    /(?:>|>>|\b(?:set-content|add-content|out-file|new-item|touch|tee|copy|cp|move|mv|sc|ni)\b)[^;\n]*(?:render[\\/]+approved|board[\\/]+greybox_approved)\b/i.test(cmd) ||
+    /open\([^)]*(?:render[\\/]+approved|board[\\/]+greybox_approved)[^)]*['"][wa+]/i.test(cmd) ||
+    /write_(?:text|bytes)\([^)]*(?:render[\\/]+approved|board[\\/]+greybox_approved)/i.test(cmd)
   ) {
     return {
       ok: false,
       code: "COMMAND_FENCE_APPROVAL_LOCK",
-      reason: `[命令围栏已拦截] render/APPROVED 为人工批渲放行门禁，禁止任何 Agent 通过 shell 写入，必须由人类操作员通过控制台「批准批渲」放行。`,
+      reason: `[命令围栏已拦截] render/APPROVED 与 board/GREYBOX_APPROVED 均为人工放行门禁，禁止任何 Agent 通过 shell 写入，必须由人类操作员通过控制台放行。`,
       details: { role: role.id, command: cmd },
     };
   }
@@ -308,6 +311,72 @@ function fileChangedSinceDispatch(
 function extractCriticVerdict(markdown: string): string | null {
   const m = markdown.match(/\b(APPROVE_FOR_FREEZE|BLOCK_FREEZE|NEEDS_REWORK|REJECTED)\b/i);
   return m ? m[1].toUpperCase() : null;
+}
+
+/**
+ * HOOK 4: Phase 2 Human-in-the-Loop Greybox Approval Gate.
+ * Prevents DIRECTOR from rushing into Phase 3 zone-builder production on a new film
+ * before the human operator reviews the greybox previs video and signs `board/GREYBOX_APPROVED`.
+ * Backwards-compatible: mid-production projects with existing non-LIGHT `publish/*.blend` files
+ * (or unit tests without Phase 2 camera/greybox files) pass cleanly unless `strict=true`.
+ */
+export function checkGreyboxApprovalGate(
+  projectRoot: string,
+  targetRole: BotRole,
+  options?: { strict?: boolean },
+): GuardrailResult {
+  if (
+    targetRole.requiredGate !== "blender_check" ||
+    targetRole.id === "LIGHT" ||
+    targetRole.id === "CAMERA"
+  ) {
+    return { ok: true, code: "GREYBOX_GATE_NA", reason: "非 Phase 3 区域建景角色，跳过灰盒签字门禁。" };
+  }
+  if (!projectRoot || !fs.existsSync(projectRoot)) {
+    return { ok: true, code: "GREYBOX_GATE_NA", reason: "未挂载项目目录。" };
+  }
+
+  const approvedPath = path.join(projectRoot, "board", "GREYBOX_APPROVED");
+  if (fs.existsSync(approvedPath)) {
+    return { ok: true, code: "GREYBOX_APPROVED", reason: "Phase 2 动态灰盒已获人工放行（board/GREYBOX_APPROVED）。" };
+  }
+
+  if (!options?.strict) {
+    const hasPhase2Signals =
+      fs.existsSync(path.join(projectRoot, "core", "camera.json")) ||
+      fs.existsSync(path.join(projectRoot, "stills", "greybox", "sheet.jpg")) ||
+      fs.existsSync(path.join(projectRoot, "stills", "greybox_previs.mp4"));
+    if (!hasPhase2Signals) {
+      return { ok: true, code: "GREYBOX_GATE_NA", reason: "项目尚未生成 Phase 2 相机/灰盒产物。" };
+    }
+    const pubDir = path.join(projectRoot, "publish");
+    if (fs.existsSync(pubDir)) {
+      try {
+        const existingBlends = fs
+          .readdirSync(pubDir)
+          .filter((f) => f.toLowerCase().endsWith(".blend") && f.toUpperCase() !== "LIGHT.BLEND" && f.toUpperCase() !== "CAMERA.BLEND");
+        if (existingBlends.length > 0) {
+          return { ok: true, code: "GREYBOX_GATE_LEGACY_OK", reason: "检测到既有已发布资产，允许继续返工。" };
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const hasPrevisMp4 =
+    fs.existsSync(path.join(projectRoot, "stills", "greybox_previs.mp4")) ||
+    fs.existsSync(path.join(projectRoot, "stills", "greybox", "previs.mp4"));
+  const nextHint = hasPrevisMp4
+    ? "动态灰盒预演已就绪（stills/greybox_previs.mp4），请提醒操作员审看并在控制台点击「批准灰盒」写入 board/GREYBOX_APPROVED 后再派发建景小组。"
+    : "请先运行 run_pipeline(taskId=\"greybox_previs\") 生成动态灰盒预演 MP4（stills/greybox_previs.mp4），并请操作员审看后点击「批准灰盒」写入 board/GREYBOX_APPROVED。";
+
+  return {
+    ok: false,
+    code: "GREYBOX_APPROVAL_REQUIRED",
+    reason: `[Phase 2 灰盒人工签字门禁已拦截] 禁止在人类审批动态灰盒前派发建景角色「${targetRole.name} (${targetRole.id})」。${nextHint}`,
+    details: { role: targetRole.id, hasPrevisMp4, approvalFile: "board/GREYBOX_APPROVED" },
+  };
 }
 
 /** HOOK 3: Code-Enforced Completion Gate */

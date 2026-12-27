@@ -6,8 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   ACTIVE_TURN_MAX_LIVE_IMAGES,
+  buildStructuredBlenderInvocation,
   checkCommandFence,
   checkCompletionGate,
+  checkGreyboxApprovalGate,
   checkPathFence,
   CinemaHarnessRuntime,
   compactMessagesForLlm,
@@ -18,15 +20,19 @@ import {
   EXIT_CODE_EXISTING_HOST,
   getHostFilePath,
   getLastRunLogPath,
+  grepProjectFiles,
+  handleBoardMail,
   initProjectFromTemplate,
   inspectPiTurnOutcome,
   inspectProject,
   isContentFilterError,
   isQueueKindLocked,
   isTransientRetryableError,
+  listProjectDir,
   loadPackRoster,
   MAX_DISPATCHES_PER_REQUEST,
   parseRetryAfterMs,
+  readProjectFilePaged,
   runWatchdog,
   savePersistedState,
   sqliteDbPath,
@@ -1555,6 +1561,286 @@ test("18. project-state fixes: film.width/height, honest null audio telemetry, d
       assert.equal(lockedOk.probeWhileLocked, true, "Active .slots/gpu0.lock OS byte lock must be detected as locked");
       assert.equal(lockedOk.probeAfterRelease, false, "Released .slots/gpu0.lock must return to unlocked");
     }
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("19. Dynamic config.json scene_areas roster sync (auto-sync, compact packing, work preservation, HTTP endpoint)", async () => {
+  const tmpHome = makeTempDir("hc-sync-home-");
+  const tmpProj = makeTempDir("hc-sync-proj-");
+  const prevHome = process.env.HC_HOME_DIR;
+  process.env.HC_HOME_DIR = tmpHome;
+
+  let d = null;
+  try {
+    const metroAreas = ["PLATFORM", "ESCALATOR", "CONCOURSE", "GATES", "EXIT10", "STREET", "RAIN", "LIGHT"];
+    fs.writeFileSync(
+      path.join(tmpProj, "config.json"),
+      JSON.stringify({ project_name: "xujiahui-metro", scene_areas: metroAreas, film: { fps: 30, frames: 600 } }),
+      "utf-8",
+    );
+
+    // 19a. Fresh project with custom scene_areas auto-aligns roster without 14 unused house/garden bots
+    const rt = new CinemaHarnessRuntime(tmpProj, { persist: false, watchFiles: false, preset: "cinema-22" });
+    for (const area of metroAreas) {
+      const owner = Array.from(rt.bots.values()).find((b) => b.role.areas.includes(area));
+      assert.ok(owner, `Every project scene_area (${area}) must have an assigned bot`);
+      assert.equal(
+        checkPathFence(tmpProj, owner.role, `work/${area}/build.py`).ok,
+        true,
+        `Synced bot for ${area} must be allowed to write work/${area}/build.py`,
+      );
+    }
+    assert.equal(rt.bots.has("KITCHEN"), false, "Unused template bot KITCHEN must be pruned on custom project");
+    assert.equal(rt.bots.has("LAWN"), false, "Unused template bot LAWN must be pruned on custom project");
+    assert.equal(rt.bots.has("DIRECTOR"), true);
+    assert.equal(rt.bots.has("CRITIC"), true);
+
+    // 19b. Bots with real cost/history are NEVER silently pruned during sync
+    const platformBot = rt.bots.get("PLATFORM");
+    assert.ok(platformBot);
+    platformBot.costUsd = 0.42;
+
+    // 19c. Compact mode packs 7 non-LIGHT areas into BUILDER-A..D cleanly while preserving PLATFORM (has cost)
+    const compactSync = rt.syncRosterToProjectAreas({ mode: "compact", persist: false });
+    assert.equal(compactSync.ok, true);
+    assert.deepEqual(rt.bots.get("BUILDER-A").role.areas, ["PLATFORM", "ESCALATOR"]);
+    assert.deepEqual(rt.bots.get("BUILDER-B").role.areas, ["CONCOURSE", "GATES"]);
+    assert.deepEqual(rt.bots.get("BUILDER-C").role.areas, ["EXIT10", "STREET"]);
+    assert.deepEqual(rt.bots.get("BUILDER-D").role.areas, ["RAIN"]);
+    assert.equal(rt.bots.has("PLATFORM"), true, "Bot with real costUsd > 0 must never be pruned");
+    assert.equal(
+      checkPathFence(tmpProj, rt.bots.get("BUILDER-C").role, "work/STREET/build.py").ok,
+      true,
+    );
+    rt.dispose();
+
+    // 19d. HTTP POST /api/roster/sync-areas endpoint works end-to-end
+    d = await startHarnessDaemon({
+      port: 0,
+      projectRoot: tmpProj,
+      auth: true,
+      singleInstance: false,
+      writeHostLock: false,
+      persist: false,
+      watchFiles: false,
+      quiet: true,
+    });
+    assert.equal(d.status, "started");
+    const res = await fetch(`${d.baseUrl}/api/roster/sync-areas`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${d.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "compact" }),
+    });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.ok, true);
+    assert.ok(json.roster.bots.some((b) => b.role.id === "BUILDER-D" && b.role.areas.includes("RAIN")));
+  } finally {
+    if (d && d.status === "started") await d.close();
+    if (prevHome === undefined) delete process.env.HC_HOME_DIR;
+    else process.env.HC_HOME_DIR = prevHome;
+    rmDirSafe(tmpHome);
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("20. Phase 2 greybox MP4 previs & human board/GREYBOX_APPROVED gate blocks Phase 3 builders until signed", async () => {
+  const tmpHome = makeTempDir("hc-gb-home-");
+  const tmpProj = makeTempDir("hc-gb-proj-");
+  const prevHome = process.env.HC_HOME_DIR;
+  process.env.HC_HOME_DIR = tmpHome;
+
+  let d = null;
+  try {
+    fs.writeFileSync(
+      path.join(tmpProj, "config.json"),
+      JSON.stringify({ project_name: "metro-gb", scene_areas: ["PLATFORM", "LIGHT"], film: { fps: 30, frames: 300 } }),
+      "utf-8",
+    );
+    fs.mkdirSync(path.join(tmpProj, "core"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "stills"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "core", "camera.json"), '{"data":[]}', "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "stills", "greybox_previs.mp4"), "FAKE_MP4_PREVIS", "utf-8");
+
+    // 20a. Even DIRECTOR is blocked from forging board/GREYBOX_APPROVED via write or bash
+    const directorRole = DEFAULT_ROSTER.find((r) => r.id === "DIRECTOR");
+    assert.equal(checkPathFence(tmpProj, directorRole, "board/GREYBOX_APPROVED").code, "PATH_FENCE_APPROVAL_LOCK");
+    assert.equal(checkCommandFence(directorRole, "echo ok > board/GREYBOX_APPROVED").code, "COMMAND_FENCE_APPROVAL_LOCK");
+
+    // 20b. greybox_previs.mp4 is discovered cleanly WITHOUT falsely setting finalVideoReady=true
+    const snapBefore = await inspectProject(tmpProj);
+    assert.equal(snapBefore.render.greyboxPrevisRel, "stills/greybox_previs.mp4");
+    assert.equal(snapBefore.phase.greyboxApproved, false);
+    assert.equal(snapBefore.phase.finalVideoReady, false, "Greybox previs MP4 must NOT count as final delivered video");
+
+    // 20c. Dispatching Phase 3 zone builder (PLATFORM) BEFORE board/GREYBOX_APPROVED is hard-blocked
+    const rt = new CinemaHarnessRuntime(tmpProj, {
+      persist: false,
+      watchFiles: false,
+      preset: "cinema-22",
+      subBotExecutor: async (botId) => ({ ok: true, output: `Ran ${botId}` }),
+    });
+    const blockedPlatform = await rt.dispatchBot({ botId: "PLATFORM", task: "Build platform", autoRework: false });
+    assert.equal(blockedPlatform.ok, false);
+    assert.equal(blockedPlatform.code, "GREYBOX_APPROVAL_REQUIRED");
+
+    // LIGHT (Wave 1) is NOT blocked by Phase 2 greybox sign-off
+    const lightCheck = checkGreyboxApprovalGate(tmpProj, rt.bots.get("LIGHT").role);
+    assert.equal(lightCheck.ok, true);
+    rt.dispose();
+
+    // 20d. Human signs board/GREYBOX_APPROVED via POST /api/gate -> unlocks PLATFORM dispatch!
+    d = await startHarnessDaemon({
+      port: 0,
+      projectRoot: tmpProj,
+      auth: true,
+      singleInstance: false,
+      writeHostLock: false,
+      persist: false,
+      watchFiles: false,
+      quiet: true,
+    });
+    assert.equal(d.status, "started");
+
+    const appRes = await fetch(`${d.baseUrl}/api/gate`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${d.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "approve_greybox" }),
+    });
+    assert.equal(appRes.status, 200);
+    const appJson = await appRes.json();
+    assert.equal(appJson.project.phase.greyboxApproved, true);
+    assert.equal(fs.existsSync(path.join(tmpProj, "board", "GREYBOX_APPROVED")), true);
+
+    const platformGateAfter = checkGreyboxApprovalGate(tmpProj, d.runtime.bots.get("PLATFORM").role);
+    assert.equal(platformGateAfter.ok, true);
+    assert.equal(platformGateAfter.code, "GREYBOX_APPROVED");
+
+    // Revoking removes board/GREYBOX_APPROVED cleanly
+    const revRes = await fetch(`${d.baseUrl}/api/gate`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${d.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "revoke_greybox" }),
+    });
+    assert.equal(revRes.status, 200);
+    const revJson = await revRes.json();
+    assert.equal(revJson.project.phase.greyboxApproved, false);
+  } finally {
+    if (d && d.status === "started") await d.close();
+    if (prevHome === undefined) delete process.env.HC_HOME_DIR;
+    else process.env.HC_HOME_DIR = prevHome;
+    rmDirSafe(tmpHome);
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("21. Structured sub-bot tools: paged read, list_dir, grep_files, run_blender, and board_mail", () => {
+  const tmpProj = makeTempDir("hc-tools-");
+  try {
+    fs.mkdirSync(path.join(tmpProj, "work", "PLATFORM"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "tools"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "render"), { recursive: true });
+    fs.mkdirSync(path.join(tmpProj, "venv", "Lib"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpProj, "config.json"),
+      JSON.stringify({ agents: ["MANAGER", "PLATFORM", "LIGHT"], scene_areas: ["PLATFORM", "LIGHT"] }),
+      "utf-8",
+    );
+    fs.writeFileSync(path.join(tmpProj, "tools", "q.py"), "# queue\n", "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "render", "batch.py"), "# batch\n", "utf-8");
+    fs.writeFileSync(path.join(tmpProj, "venv", "Lib", "ignored.py"), "NEEDLE_IN_VENV\n", "utf-8");
+
+    const bigLines = Array.from({ length: 300 }, (_, i) => `line_${i + 1}: ${i === 174 ? "TARGET_ANCHOR_XYZ" : "payload"}`);
+    fs.writeFileSync(path.join(tmpProj, "work", "PLATFORM", "build.py"), bigLines.join("\n"), "utf-8");
+
+    // 21a. readProjectFilePaged supports exact 1-based startLine/endLine pagination & blocks traversal
+    const p1 = readProjectFilePaged(tmpProj, { path: "work/PLATFORM/build.py", startLine: 170, endLine: 180 });
+    assert.equal(p1.startLine, 170);
+    assert.equal(p1.endLine, 180);
+    assert.equal(p1.totalLines, 300);
+    assert.equal(p1.text.includes("175: line_175: TARGET_ANCHOR_XYZ"), true);
+    assert.equal(p1.readRangeKey, "#L170-180");
+    assert.throws(() => readProjectFilePaged(tmpProj, { path: "../outside.txt" }), /escapes PROJECT_ROOT/);
+
+    // Paging 5 distinct line ranges of the SAME file must NEVER falsely trip DUPLICATE_READ_LOOP
+    const loopState = { turnToolCallCount: 0, consecutiveReadCounts: new Map() };
+    for (let k = 0; k < 5; k++) {
+      const g = evaluateTurnLoopGuard(
+        loopState,
+        "read",
+        { path: "work/PLATFORM/build.py", startLine: k * 50 + 1, endLine: (k + 1) * 50 },
+        20,
+        3,
+      );
+      assert.equal(g.ok, true, `Distinct line slice #${k + 1} must not trip DUPLICATE_READ_LOOP`);
+    }
+
+    // 21b. listProjectDir skips venv/ and filters by extension cleanly
+    const listedAll = listProjectDir(tmpProj, { maxDepth: 3 });
+    assert.equal(listedAll.entries.some((e) => e.rel.includes("venv/")), false, "list_dir must skip venv/");
+    const listedPy = listProjectDir(tmpProj, { maxDepth: 3, ext: ".py" });
+    assert.equal(listedPy.entries.some((e) => e.rel === "work/PLATFORM/build.py"), true);
+    assert.equal(listedPy.entries.some((e) => e.rel === "config.json"), false);
+
+    // 21c. grepProjectFiles finds exact line & skips venv/
+    const grepRes = grepProjectFiles(tmpProj, { pattern: "TARGET_ANCHOR_XYZ" });
+    assert.equal(grepRes.matches.length, 1);
+    assert.equal(grepRes.matches[0].rel, "work/PLATFORM/build.py");
+    assert.equal(grepRes.matches[0].line, 175);
+    const grepVenv = grepProjectFiles(tmpProj, { pattern: "NEEDLE_IN_VENV" });
+    assert.equal(grepVenv.matches.length, 0, "grep_files must skip venv/");
+
+    // 21d. buildStructuredBlenderInvocation enforces q.py + -b -Y --factory-startup and role fences
+    const compactRoster = loadPackRoster("blender-pov", "compact-7");
+    const builderA = compactRoster.find((r) => r.id === "BUILDER-A");
+    const critic = DEFAULT_ROSTER.find((r) => r.id === "CRITIC");
+    const director = DEFAULT_ROSTER.find((r) => r.id === "DIRECTOR");
+
+    const okBuild = buildStructuredBlenderInvocation(tmpProj, builderA, {
+      mode: "cpu",
+      script: "work/PLATFORM/build.py",
+      args: ["--fast"],
+    });
+    assert.equal(okBuild.ok, true);
+    assert.equal(okBuild.argv.includes("-b"), true);
+    assert.equal(okBuild.argv.includes("-Y"), true);
+    assert.equal(okBuild.argv.includes("--factory-startup"), true);
+
+    const criticBuild = buildStructuredBlenderInvocation(tmpProj, critic, {
+      mode: "cpu",
+      script: "work/PLATFORM/build.py",
+    });
+    assert.equal(criticBuild.ok, false);
+    assert.equal(criticBuild.code, "COMMAND_FENCE_CRITIC_READONLY");
+
+    const builderBatch = buildStructuredBlenderInvocation(tmpProj, builderA, {
+      mode: "gpu",
+      script: "render/batch.py",
+    });
+    assert.equal(builderBatch.ok, false);
+    assert.equal(builderBatch.code, "COMMAND_FENCE_DIRECTOR_ONLY");
+
+    // 21e. handleBoardMail delivers & reads atomically with DIRECTOR <-> MANAGER alias & zero "Unknown sender"
+    const sent = handleBoardMail(tmpProj, builderA, ["DIRECTOR", "BUILDER-A", "LIGHT"], {
+      action: "send",
+      to: "MANAGER",
+      message: "PLATFORM v1 ready with 0 FAIL.",
+    });
+    assert.equal(sent.ok, true);
+    const read1 = handleBoardMail(tmpProj, director, ["DIRECTOR", "BUILDER-A", "LIGHT"], {
+      action: "read",
+    });
+    assert.equal(read1.ok, true);
+    assert.equal(read1.text.includes("PLATFORM v1 ready with 0 FAIL."), true);
+    assert.equal(read1.details?.count, 1);
+
+    // Second unread read sees 0 new messages (atomic .txt -> .read transition)
+    const read2 = handleBoardMail(tmpProj, director, ["DIRECTOR", "BUILDER-A", "LIGHT"], {
+      action: "read",
+    });
+    assert.equal(read2.details?.count, 0);
   } finally {
     rmDirSafe(tmpProj);
   }

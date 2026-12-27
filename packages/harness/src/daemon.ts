@@ -364,6 +364,21 @@ export async function startHarnessDaemon(
         });
         return;
       }
+      if (p === "/api/roster/sync-areas" && req.method === "POST") {
+        const body = await readBody(req);
+        const areas = Array.isArray(body.areas)
+          ? body.areas.map((a: any) => String(a).trim()).filter(Boolean)
+          : undefined;
+        const mode = body.mode === "compact" || body.mode === "per-area" ? body.mode : undefined;
+        const synced = runtime.syncRosterToProjectAreas({ areas, mode });
+        const project = await inspectProject(runtime.projectRoot);
+        sendJson(res, synced.ok ? 200 : 400, {
+          ...synced,
+          roster: runtime.getRosterSummary(),
+          workflow: runtime.getWorkflowGraph(project),
+        });
+        return;
+      }
 
       // 3. Switch project root
       if (p === "/api/project" && req.method === "POST") {
@@ -538,7 +553,7 @@ export async function startHarnessDaemon(
         return;
       }
 
-      // 9. Human-in-the-Loop Gate controls (render/APPROVED, render/STOP)
+      // 9. Human-in-the-Loop Gate controls (board/GREYBOX_APPROVED, render/APPROVED, render/STOP)
       if (p === "/api/gate" && req.method === "POST") {
         if (!runtime.projectRoot) {
           sendJson(res, 400, { ok: false, error: "未选择项目目录" });
@@ -547,8 +562,19 @@ export async function startHarnessDaemon(
         const body = await readBody(req);
         const action = String(body.action || "");
         const renderDir = path.join(runtime.projectRoot, "render");
+        const boardDir = path.join(runtime.projectRoot, "board");
         fs.mkdirSync(renderDir, { recursive: true });
-        if (action === "approve_render") {
+        fs.mkdirSync(boardDir, { recursive: true });
+        if (action === "approve_greybox") {
+          fs.writeFileSync(
+            path.join(boardDir, "GREYBOX_APPROVED"),
+            `Greybox approved via Headless Cinema Studio at ${new Date().toISOString()}\n`,
+            "utf-8",
+          );
+        } else if (action === "revoke_greybox") {
+          const f = path.join(boardDir, "GREYBOX_APPROVED");
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } else if (action === "approve_render") {
           fs.writeFileSync(
             path.join(renderDir, "APPROVED"),
             `Approved via Headless Cinema Studio at ${new Date().toISOString()}\n`,
@@ -567,7 +593,7 @@ export async function startHarnessDaemon(
         }
         const project = await inspectProject(runtime.projectRoot);
         runtime.emit("state_dirty", { action });
-        sendJson(res, 200, { ok: true, project });
+        sendJson(res, 200, { ok: true, project, workflow: runtime.getWorkflowGraph(project) });
         return;
       }
 

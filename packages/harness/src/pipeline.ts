@@ -100,6 +100,52 @@ function buildCommand(
         ],
       };
     }
+    case "greybox_previs": {
+      const miss =
+        ensureScript("tools/q.py") ||
+        ensureScript("core/assemble.py") ||
+        ensureScript("post/encode.py");
+      if (miss) return { ok: false, error: miss };
+      const spp = Math.max(4, Math.min(32, Number(req.spp || 8)));
+      const scale = Math.max(20, Math.min(75, Number(req.scale || 35)));
+      const step = req.step ? Math.max(1, Math.min(20, Math.round(Number(req.step)))) : 0;
+      const pyRunner = [
+        "import json, shutil, subprocess, sys",
+        "from pathlib import Path",
+        "root = Path.cwd()",
+        "cfg = json.loads((root / 'config.json').read_text(encoding='utf-8')) if (root / 'config.json').is_file() else {}",
+        "film = cfg.get('film', {})",
+        "total = max(1, int(film.get('frames', 450)))",
+        "fps = max(1, int(film.get('fps', 30)))",
+        `step_in = ${step}`,
+        "step = step_in if step_in > 0 else max(1, round(total / 120))",
+        "frames = list(range(1, total + 1, step))",
+        "if frames[-1] != total: frames.append(total)",
+        "out_raw = root / 'stills' / 'greybox_previs'",
+        "out_seq = root / 'stills' / 'greybox_previs_seq'",
+        "shutil.rmtree(out_raw, ignore_errors=True)",
+        "shutil.rmtree(out_seq, ignore_errors=True)",
+        "out_raw.mkdir(parents=True, exist_ok=True)",
+        "out_seq.mkdir(parents=True, exist_ok=True)",
+        "f_arg = ','.join(str(f) for f in frames)",
+        `print(f'[greybox_previs] Rendering {len(frames)} clay frames (step={step}, scale=${scale}%, spp=${spp})...', flush=True)`,
+        `rc = subprocess.run([sys.executable, 'tools/q.py', 'gpu', '--', 'blender', '-b', '-Y', '--factory-startup', '--python', 'core/assemble.py', '--', '--clay', '--frames', f_arg, '--scale', '${scale}', '--spp', '${spp}', '--out', 'stills/greybox_previs']).returncode`,
+        "if rc != 0: sys.exit(rc)",
+        "imgs = sorted(p for p in out_raw.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg', '.jpeg', '.png'))",
+        "if not imgs: print('ERROR: no greybox_previs frames rendered', file=sys.stderr); sys.exit(1)",
+        "for i, src in enumerate(imgs, 1): shutil.copy2(src, out_seq / f'f{i:04d}{src.suffix.lower()}')",
+        "eff_fps = max(4, round(fps / step))",
+        "rc2 = subprocess.run([sys.executable, 'post/encode.py', '--frames-dir', 'stills/greybox_previs_seq', '--fps', str(eff_fps), '--out', 'stills/greybox_previs.mp4', '--preview']).returncode",
+        "if rc2 != 0: sys.exit(rc2)",
+        "print(f'[greybox_previs] Ready: stills/greybox_previs.mp4 ({len(imgs)} frames @ {eff_fps}fps)', flush=True)",
+      ].join("\n");
+      return {
+        ok: true,
+        label: `动态灰盒预演 MP4 (--clay ${scale}%/${spp}spp)`,
+        exe: py,
+        args: ["-c", pyRunner],
+      };
+    }
     case "clash": {
       const miss = ensureScript("tools/q.py") || ensureScript("core/clash.py");
       if (miss) return { ok: false, error: miss };
@@ -384,6 +430,7 @@ export class CinemaPipelineRunner {
 export const PIPELINE_TASK_CATALOG: { id: PipelineTaskId; label: string; description: string }[] = [
   { id: "doctor", label: "环境体检", description: "运行 tools/doctor.py 检查 GPU/Blender/FFmpeg/Python" },
   { id: "greybox", label: "合帧静帧", description: "通过 q.py gpu 运行 core/assemble.py 渲染关键帧预览" },
+  { id: "greybox_previs", label: "动态灰盒 MP4", description: "Phase 2 低清白模采样序列并压制 stills/greybox_previs.mp4 供人工审批" },
   { id: "clash", label: "穿模检查", description: "零 GPU 跨区 BVH 穿模与相机视距校验 (core/clash.py)" },
   { id: "audio_check", label: "音频盲审", description: "校验 audio/mix.wav 响度并生成 STFT 频谱图" },
   { id: "freeze", label: "冻结快照", description: "锁定全部资产为不可变快照 (render/freeze.py)" },
