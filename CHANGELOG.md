@@ -5,6 +5,17 @@ All notable changes to **Headless Cinema Studio** are documented in this file.
 
 ---
 
+## [0.3.1] — 2026-12-27
+
+### Added · 新增功能
+
+- **NVIDIA SimReady 3,285-Prop Offline Catalog & On-Demand OpenUSD→Cycles `.blend` Cache / 集成 NVIDIA SimReady 3,285 项开源 3D 道具离线索引与按需缓存** (`a14ad26`)
+  - Bundled a compact 492.5 KB offline search index (`resources/packs/blender-pov/catalogs/simready_catalog.json`, `CC-BY-4.0`) covering 3,285 real-meter OpenUSD props across `kitchen`, `workshop`, `warehouse`, `interior`, `urban`, `medical`, and `general` domains, plus repeatable generator `scripts/build-simready-catalog.mjs`.
+  - Added `tools/simready.py` and `tools/simready_usd_to_blend.py`: downloads ONLY runtime USD + textures (skipping redundant `source_assets/`), auto-fails over between `huggingface.co` and `hf-mirror.com` on HTTP 429 (supports `HF_ENDPOINT` / `HF_TOKEN`), expands articulated multi-part USD scene instancing (`support_scene_instancing=False`) preserving exact millimeter world transforms, exports external relative `textures/` (`packed_images=0`) with automatic Cycles `Principled BSDF` ORM/Normal fallback rebinding, caches `.blend` cross-project in `~/.headless-cinema/asset-cache/simready/` for 100% offline reuse, and logs `CC-BY-4.0` attribution into `assets/CREDITS.md`.
+  - Added `search_simready` 0ms offline agent tool for `DIRECTOR` and all zone builders (`runtime.ts`), `hc simready` CLI command (`cli.ts`), automatic catalog seeding on `hc init` (`project-state.ts`), story-aware `--simready` integration in `tools/fetch_scene_assets.py`, and regression test suite `packages/harness/test/simready-catalog.test.mjs` (**25/25 passing**).
+
+---
+
 ## [0.3.0] — 2026-12-27
 
 ### Added · 新增功能

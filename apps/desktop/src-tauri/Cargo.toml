@@ -1,6 +1,6 @@
 [package]
 name = "headless-cinema-desktop"
-version = "0.3.0"
+version = "0.3.1"
 description = "Headless Cinema Studio — Tauri v2 Desktop Shell for hc-host"
 authors = ["Headless Cinema Community"]
 edition = "2021"

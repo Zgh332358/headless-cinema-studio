@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-d89b60?style=flat-square" alt="Release v0.3.0" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.1-d89b60?style=flat-square" alt="Release v0.3.1" /></a>
   <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%E5%AE%89%E8%A3%85%E5%8C%85-2563eb?style=flat-square" alt="下载 Windows 安装包" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
@@ -128,14 +128,14 @@ headless-cinema-studio/
 
 | 安装包 | 适用平台 | 说明 |
 | --- | --- | --- |
-| **`Headless Cinema Studio_0.3.0_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 23.6 MB），支持单用户免管理员或全机安装 |
-| **`Headless Cinema Studio_0.3.0_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 34.9 MB） |
+| **`Headless.Cinema.Studio_0.3.1_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 24 MB），支持单用户免管理员或全机安装 |
+| **`Headless.Cinema.Studio_0.3.1_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 35 MB） |
 | **`SHA256SUMS.txt`** | 全部 | 安装包 SHA-256 完整性校验清单 |
 
-- **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host` v0.3.0** 引擎以及内置 `blender-pov` 22 人剧组与项目模板。
-- **仍需本机安装的 3D 渲染依赖**：实际生成 3D 场景与出片仍需本机安装 **Blender 4.x**、**Python 3.10+** 与 **FFmpeg**，并在启动后的「设置」中填入模型 API Key（或连接本地 Ollama）。
+- **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host` v0.3.1** 引擎、内置 `blender-pov` 22 人剧组模板，以及离线 **3,285 项 NVIDIA SimReady 3D 道具检索目录**（`CC-BY-4.0`，按需下载并跨项目离线缓存 `.blend`）。
+- **仍需本机安装的 3D 渲染依赖**：实际生成 3D 场景与出片仍需本机安装 **Blender 4.x/5.x**、**Python 3.10+** 与 **FFmpeg**，并在启动后的「设置」中填入模型 API Key（或连接本地 Ollama）。
 - **Windows SmartScreen 提示说明**：开源社区版安装包暂未购买商业代码签名证书，首次运行若弹出 Windows 保护提示，建议先核对 `SHA256SUMS.txt`，再点击 **「更多信息 → 仍要运行」**。
-- **macOS / Linux**：当前 `v0.3.0` 预编译安装包面向 Windows x64；macOS / Linux 用户可使用下方「源码运行」模式，或执行 `npm run bundle:desktop` 在本机直接构建对应系统安装包。
+- **macOS / Linux**：当前 `v0.3.1` 预编译安装包面向 Windows x64；macOS / Linux 用户可使用下方「源码运行」模式，或执行 `npm run bundle:desktop` 在本机直接构建对应系统安装包。
 
 ### 方式二：源码安装与运行（Web / CLI / macOS / Linux）
 
@@ -154,7 +154,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # 编译 packages/harness/dist 与 web/ 前端
-npm run test:harness # 运行 24 组单元测试与集成测试
+npm run test:harness # 运行 25 组单元测试与集成测试
 npm run typecheck    # 全仓 TypeScript 类型检查（harness + server + React UI）
 
 # 启动 hc-host 本地守护服务（http://127.0.0.1:3777）
