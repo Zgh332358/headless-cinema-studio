@@ -286,15 +286,27 @@ pub fn ensure_host_running(app: &AppHandle) -> Result<ManagedHost, String> {
 
     let node_bin = find_node_binary(app)?;
     let cli_entry = find_harness_entry(app)?;
+    let home_dir = home_state_dir();
+    let _ = fs::create_dir_all(&home_dir);
+    let log_path = home_dir.join("desktop-host.log");
 
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&cli_entry)
         .arg("daemon")
         .arg("--port")
         .arg("3777")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .current_dir(&home_dir)
+        .stdin(Stdio::null());
+
+    if let Ok(log_file) = fs::File::create(&log_path) {
+        if let Ok(err_file) = log_file.try_clone() {
+            cmd.stdout(Stdio::from(log_file)).stderr(Stdio::from(err_file));
+        } else {
+            cmd.stdout(Stdio::null()).stderr(Stdio::from(log_file));
+        }
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
 
     if let Some(res_dir) = find_resources_dir(app) {
         cmd.env("HC_RESOURCES_DIR", res_dir);

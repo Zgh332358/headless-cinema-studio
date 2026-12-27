@@ -1,6 +1,6 @@
 {
   "name": "headless-cinema-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -18,8 +18,10 @@
     "test:harness": "npm --prefix packages/harness run test",
     "typecheck": "npm --prefix packages/harness run typecheck && tsc --noEmit && tsc -p tsconfig.ui.json --noEmit",
     "stage:node": "node scripts/stage-node.mjs",
+    "stage:harness": "node scripts/stage-harness.mjs",
     "dev:desktop": "npm --prefix apps/desktop run dev",
-    "build:desktop": "npm --prefix apps/desktop run build"
+    "build:desktop": "npm --prefix apps/desktop run build",
+    "bundle:desktop": "npm --prefix apps/desktop run bundle:standalone"
   },
   "dependencies": {
     "@headless-cinema/harness": "*",
@@ -41,6 +43,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^22.0.0",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",

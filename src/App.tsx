@@ -90,6 +90,7 @@ export default function App() {
         const providerIds = new Set<string>();
         if (cfg.high?.provider) providerIds.add(cfg.high.provider);
         if (cfg.fast?.provider) providerIds.add(cfg.fast.provider);
+        if (cfg.fallbackVision?.provider) providerIds.add(cfg.fallbackVision.provider);
         for (const p of nextCatalog?.profiles || cfg.providers || []) {
           if (p.id && !p.hasKey) providerIds.add(p.id);
         }

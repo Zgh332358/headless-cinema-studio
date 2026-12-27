@@ -1,12 +1,12 @@
 {
   "name": "@headless-cinema/desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "check": "cargo check --manifest-path src-tauri/Cargo.toml",
     "dev": "tauri dev --no-default-features",
-    "build": "npm --prefix ../.. run build && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol",
-    "bundle": "tauri build",
-    "bundle:standalone": "node ../../scripts/stage-node.mjs && tauri build --config src-tauri/tauri.release.conf.json"
+    "build": "npm --prefix ../.. run build && node ../../scripts/stage-harness.mjs && cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-protocol",
+    "bundle": "node ../../scripts/stage-harness.mjs && tauri build",
+    "bundle:standalone": "node ../../scripts/stage-node.mjs && node ../../scripts/stage-harness.mjs && tauri build --config src-tauri/tauri.release.conf.json"
   }
 }

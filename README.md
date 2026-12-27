@@ -13,7 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.0-d89b60?style=flat-square" alt="Version" />
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-d89b60?style=flat-square" alt="Release v0.3.0" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20Installer-2563eb?style=flat-square" alt="Download Windows Installer" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-55524e?style=flat-square" alt="MIT License" /></a>
@@ -111,7 +112,9 @@ headless-cinema-studio/
 │       └── cli.ts                # Standalone `hc` CLI (zero browser required)
 ├── src/ (-> web/)                # React 19 + Tailwind v4 + Radix UI + WaveSurfer + Compare Slider (EN / 中文)
 ├── server/                       # Thin dev entrypoint launching @headless-cinema/harness daemon
-├── scripts/stage-node.mjs        # Optional release helper: download & SHA-256 verify Node 22 runtime
+├── scripts/
+│   ├── stage-node.mjs            # Release helper: download & SHA-256 verify Node 22 runtime
+│   └── stage-harness.mjs         # Release helper: bundle self-contained hc-host ESM artifact
 └── apps/desktop/                 # Tauri v2 desktop shell (system tray, close-to-tray, native picker, OS Keychain)
 ```
 
@@ -119,14 +122,31 @@ headless-cinema-studio/
 
 ## Quick Start
 
-### Prerequisites
+### Option A: Desktop Installer (Recommended for Windows)
+
+Download the latest self-contained desktop installer from **[GitHub Releases](https://github.com/Zgh332358/headless-cinema-studio/releases/latest)**:
+
+| Package | Platform | Notes |
+| --- | --- | --- |
+| **`Headless Cinema Studio_0.3.0_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~23.6 MB), supports current-user or all-users install |
+| **`Headless Cinema Studio_0.3.0_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~34.9 MB) |
+| **`SHA256SUMS.txt`** | All | SHA-256 checksums for verifying downloaded installers |
+
+- **Zero Node.js setup required**: The standalone installer bundles the Tauri v2 desktop app (system tray + OS Keychain), a SHA-256-verified **Node.js v22.14.0** runtime, the self-contained **`hc-host` v0.3.0** engine (all JS dependencies bundled), and the built-in `blender-pov` 22-agent domain pack.
+- **Local tools still needed for 3D rendering**: Install **Blender 4.x**, **Python 3.10+**, and **FFmpeg** on your workstation, then configure an LLM API key (or local Ollama) in **Settings**.
+- **Windows SmartScreen note**: Community releases are currently unsigned, so Windows Defender SmartScreen may prompt on first run — verify `SHA256SUMS.txt`, then click **More info → Run anyway**.
+- **macOS / Linux**: Prebuilt installers for `v0.3.0` currently target Windows x64. On macOS or Linux, use Option B below (Web/CLI mode) or build a local native installer via `npm run bundle:desktop`.
+
+### Option B: Run from Source (Web / CLI / macOS / Linux)
+
+#### Prerequisites
 
 - **Node.js >= 22** (22 LTS or 24+ recommended — uses built-in `node:sqlite`, zero C++ build toolchain needed)
 - **Python 3.10+** (optional `uv` auto-detected for fast venv creation, falls back to `python -m venv`)
 - **Blender 4.x & FFmpeg** (required for actual 3D scene builds, Cycles rendering, and MP4 encoding)
-- **Rust / Cargo** (only required when compiling the Tauri v2 desktop executable)
+- **Rust / Cargo** (only required when compiling the Tauri v2 desktop installer)
 
-### Install, Test & Run (Web Mode)
+#### Install, Test & Run (Web Mode)
 
 ```bash
 git clone https://github.com/Zgh332358/headless-cinema-studio.git
@@ -134,7 +154,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # Build packages/harness/dist and web/ UI
-npm run test:harness # Run 11 unit & integration test suites
+npm run test:harness # Run 24 unit & integration test suites
 npm run typecheck    # Typecheck harness, server, and React UI
 
 # Start hc-host loopback server (http://127.0.0.1:3777)
@@ -188,12 +208,12 @@ The desktop shell in `apps/desktop/` provides:
 - Native folder picker (`pick_directory`) and OS Keychain credential vault (`save_api_key` / `load_api_key` / `delete_api_key`) with automatic key hydration on restart
 
 ```bash
-# Build Tauri v2 release desktop executable
+# Build Tauri v2 release desktop executable (uses system Node 22+)
 npm run build:desktop
 
-# Optional: stage verified Node runtime and package standalone installer
-npm run stage:node
-npm --prefix apps/desktop run bundle:standalone
+# Package self-contained desktop installer (NSIS .exe + .msi on Windows;
+# automatically downloads & SHA-256 verifies Node 22.14.0 + bundles hc-host)
+npm run bundle:desktop
 ```
 
 ---

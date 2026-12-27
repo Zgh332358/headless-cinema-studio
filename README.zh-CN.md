@@ -13,7 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/version-0.2.0-d89b60?style=flat-square" alt="Version" />
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.0-d89b60?style=flat-square" alt="Release v0.3.0" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%E5%AE%89%E8%A3%85%E5%8C%85-2563eb?style=flat-square" alt="下载 Windows 安装包" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-55524e?style=flat-square" alt="MIT License" /></a>
@@ -111,7 +112,9 @@ headless-cinema-studio/
 │       └── cli.ts                # 完全脱离浏览器可用的独立 hc CLI
 ├── src/ (-> web/)                # React 19 + Tailwind v4 + Radix UI + WaveSurfer + Compare Slider（支持中/英切换）
 ├── server/                       # 开发期薄入口（直接拉起 @headless-cinema/harness daemon）
-├── scripts/stage-node.mjs        # 发版辅助：下载并 SHA-256 校验官方 Node 22 运行时
+├── scripts/
+│   ├── stage-node.mjs            # 发版辅助：下载并 SHA-256 校验官方 Node 22 运行时
+│   └── stage-harness.mjs         # 发版辅助：将 hc-host 与运行依赖打成单文件 ESM
 └── apps/desktop/                 # Tauri v2 轻桌面壳（系统托盘、关窗不断渲染、原生目录选择、系统钥匙串）
 ```
 
@@ -119,14 +122,31 @@ headless-cinema-studio/
 
 ## 快速上手
 
-### 环境要求
+### 方式一：直接下载桌面安装包（Windows 推荐，开箱即用）
+
+前往 **[GitHub Releases](https://github.com/Zgh332358/headless-cinema-studio/releases/latest)** 直接下载最新独立安装包：
+
+| 安装包 | 适用平台 | 说明 |
+| --- | --- | --- |
+| **`Headless Cinema Studio_0.3.0_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 23.6 MB），支持单用户免管理员或全机安装 |
+| **`Headless Cinema Studio_0.3.0_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 34.9 MB） |
+| **`SHA256SUMS.txt`** | 全部 | 安装包 SHA-256 完整性校验清单 |
+
+- **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host` v0.3.0** 引擎以及内置 `blender-pov` 22 人剧组与项目模板。
+- **仍需本机安装的 3D 渲染依赖**：实际生成 3D 场景与出片仍需本机安装 **Blender 4.x**、**Python 3.10+** 与 **FFmpeg**，并在启动后的「设置」中填入模型 API Key（或连接本地 Ollama）。
+- **Windows SmartScreen 提示说明**：开源社区版安装包暂未购买商业代码签名证书，首次运行若弹出 Windows 保护提示，建议先核对 `SHA256SUMS.txt`，再点击 **「更多信息 → 仍要运行」**。
+- **macOS / Linux**：当前 `v0.3.0` 预编译安装包面向 Windows x64；macOS / Linux 用户可使用下方「源码运行」模式，或执行 `npm run bundle:desktop` 在本机直接构建对应系统安装包。
+
+### 方式二：源码安装与运行（Web / CLI / macOS / Linux）
+
+#### 环境要求
 
 - **Node.js >= 22**（推荐 22 LTS / 24+，内置 `node:sqlite`，无需 C++ 编译环境）
 - **Python 3.10+**（新建项目优先使用 `uv` 创建虚拟环境，无 `uv` 自动回退 `python -m venv`）
 - **Blender 4.x & FFmpeg**（用于实际 3D 场景构建、Cycles 渲染与 MP4 压片）
-- **Rust / Cargo**（仅编译 Tauri v2 桌面可执行文件时需要）
+- **Rust / Cargo**（仅编译 Tauri v2 桌面安装包时需要）
 
-### 安装、测试与启动（Web 模式）
+#### 安装、测试与启动（Web 模式）
 
 ```bash
 git clone https://github.com/Zgh332358/headless-cinema-studio.git
@@ -134,7 +154,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # 编译 packages/harness/dist 与 web/ 前端
-npm run test:harness # 运行 11 组单元测试与集成测试
+npm run test:harness # 运行 24 组单元测试与集成测试
 npm run typecheck    # 全仓 TypeScript 类型检查（harness + server + React UI）
 
 # 启动 hc-host 本地守护服务（http://127.0.0.1:3777）
@@ -188,12 +208,12 @@ node packages/harness/dist/cli.js run "检查当前各区体检状态并汇总�
 - 原生目录选择器 (`pick_directory`) 与操作系统钥匙串 (`save_api_key` / `load_api_key` / `delete_api_key`)，重启自动回填密钥。
 
 ```bash
-# 构建 Tauri v2 桌面端可执行文件
+# 构建 Tauri v2 桌面端可执行文件（复用系统 Node 22+）
 npm run build:desktop
 
-# 可选：下载并校验随包 Node 运行时，打包独立安装包
-npm run stage:node
-npm --prefix apps/desktop run bundle:standalone
+# 一键打包完全独立桌面安装包（Windows 自动输出 NSIS .exe 与 .msi，
+# 自动下载校验 Node 22.14.0 并内嵌自包含 hc-host）
+npm run bundle:desktop
 ```
 
 ---

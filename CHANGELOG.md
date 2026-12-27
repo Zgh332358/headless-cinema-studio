@@ -5,10 +5,14 @@ All notable changes to **Headless Cinema Studio** are documented in this file.
 
 ---
 
-## [Unreleased] — 2026-12-27
+## [0.3.0] — 2026-12-27
 
 ### Added · 新增功能
 
+- **Self-Contained Windows Desktop Installers (NSIS `.exe` & WiX `.msi`) / 独立桌面安装包封装**
+  - Added `scripts/stage-harness.mjs` to bundle `@headless-cinema/harness` and all runtime JS dependencies into a single self-contained ESM artifact (`apps/desktop/src-tauri/resources/harness/dist/cli.js`, keeping `node:*` built-ins external and cleanly stubbing optional `@opentelemetry/*` peer imports).
+  - Updated Tauri v2 release packaging (`tauri.conf.json`, `tauri.release.conf.json`, `npm run bundle:desktop`) to ship bilingual (`简体中文` / `English`) NSIS `.exe` (`installMode: both`) and WiX `.msi` installers with embedded SHA-256-verified Node `v22.14.0`, self-contained `hc-host`, and `resources/packs/blender-pov`.
+  - Hardened Tauri `host.rs` to launch `hc-host` with a writable `~/.headless-cinema` working directory and capture startup diagnostics to `~/.headless-cinema/desktop-host.log`, and extended desktop Keychain hydration to cover `fallbackVision` providers.
 - **Dynamic `config.json["scene_areas"]` Crew Roster Sync / 按项目区域动态同步剧组与围栏** (`acd2f4a`)
   - Auto-aligns builder bots, Path Fences, and Completion Gates to custom story `scene_areas` on fresh projects while pruning idle unused template bots (preserving any bot with real cost/history).
   - Added `sync_crew_to_areas` Director tool, `POST /api/roster/sync-areas`, CLI `hc sync-crew`, and a one-click **Sync Areas / 同步区域** button in `WorkflowGraphPane`.
@@ -37,9 +41,9 @@ All notable changes to **Headless Cinema Studio** are documented in this file.
 
 ---
 
-## [Unreleased] — 2026-12-26
+### Earlier in 0.3.0 (2026-12-26)
 
-### Added · 新增功能
+#### Added · 新增功能
 
 - **Director Dispatch Concurrency Pool & Per-Provider API Key Rate Limiting (`AsyncSemaphore`) / 总控并行派活并发池与按 API Key 限流**
   - Added a runtime `AsyncSemaphore` dispatch pool (`DEFAULT_MAX_CONCURRENT_DISPATCHES = 3`, tunable `1–12`) plus per-provider API-key concurrency caps so parallel `dispatch_bot(async: true)` bursts queue smoothly instead of tripping upstream HTTP `429` limits.
