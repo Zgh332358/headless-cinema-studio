@@ -52,7 +52,7 @@ You are the **Master Orchestrator (`MANAGER` / `ASM`)**. Your job is to enforce 
    ```powershell
    .\venv\Scripts\python.exe core\camera_v0.py
    ```
-4. Pre-fetch verified CC0 / Public Domain assets (3D scans, PBR textures, 4K sky HDRI, field audio):
+4. Pre-fetch verified CC0 / CC-BY-4.0 real-world assets (Poly Haven 4K HDRI/PBR/scans, NVIDIA SimReady 3,285+ OpenUSD props via `search_simready` / `tools/simready.py get <id>`, field audio):
    ```powershell
    .\venv\Scripts\python.exe tools\fetch_open_data.py
    .\venv\Scripts\python.exe tools\fetch_scene_assets.py

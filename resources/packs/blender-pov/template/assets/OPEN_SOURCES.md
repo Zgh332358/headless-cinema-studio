@@ -5,6 +5,9 @@
 ## 1. 3D 扫描模型、PBR 材质与纯天空 HDRI
 - **Poly Haven (CC0)** — https://polyhaven.com/  
   内置 CLI：`.\venv\Scripts\python.exe tools\ph.py search models|textures|hdris <关键词>`
+- **NVIDIA SimReady Assets (CC-BY 4.0)** — https://huggingface.co/datasets/nvidia/simready-assets  
+  3,285+ 真实米制 OpenUSD 3D 道具（家居、厨房、家电、仓储、工业工具、医疗、城市标牌）。内置离线目录检索与按需下载转 Cycles `.blend` 跨项目共享缓存（支持 `HF_ENDPOINT` 国内镜像，自动登记 CC-BY-4.0 署名至 `assets/CREDITS.md`）：  
+  `.\venv\Scripts\python.exe tools\simready.py search <关键词>` / `get <asset_id>`
 - **ambientCG (CC0)** — https://ambientcg.com/  
   内置 CLI：`.\venv\Scripts\python.exe tools\acg.py search <关键词>` / `get LeafSet024 2K JPG`
 - **Google Scanned Objects (CC-BY 4.0)** — https://app.gazebosim.org/GoogleResearch  

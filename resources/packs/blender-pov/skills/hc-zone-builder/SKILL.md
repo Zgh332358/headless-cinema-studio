@@ -36,7 +36,7 @@ Execute these reads in order BEFORE writing `work/<AREA>/build.py`:
 2. Read `core/layout.py`, `core/ground.py`, and `core/wind.py`.
 3. Read your role brief under `briefs/team10/` (or `briefs/`).
 4. Check mailbox via `board_mail(action="read")` (or `tools/msg.py read <AREA>`).
-5. Inspect available real assets via `list_dir(path="assets")` so you reuse existing downloaded 2K/4K CC0 scans & PBR sets instead of inventing bare primitives.
+5. Inspect available real assets via `list_dir(path="assets")` AND query `search_simready(query=..., domain=...)` (3,285+ offline-indexed NVIDIA SimReady real-meter 3D props, CC-BY-4.0) so you reuse real scanned/SimReady props (`tools/simready.py get <id>` -> append collection `SR_<id>` with `link=False`) and Poly Haven 2K/4K scans instead of inventing bare box primitives in `bmesh`.
 
 ---
 

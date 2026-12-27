@@ -131,6 +131,8 @@ def main() -> int:
         "tools/q.py",
         "tools/msg.py",
         "tools/ph.py",
+        "tools/simready.py",
+        "tools/simready_usd_to_blend.py",
         "tools/acg.py",
         "tools/grime_lib.py",
         "tools/sheet.py",

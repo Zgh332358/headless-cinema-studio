@@ -11,6 +11,7 @@ import {
 import { PIPELINE_TASK_CATALOG } from "./pipeline.js";
 import { initProjectFromTemplate, inspectProject, setupProjectVenv } from "./project-state.js";
 import { CinemaHarnessRuntime } from "./runtime.js";
+import { searchSimReadyCatalog } from "./simready-catalog.js";
 import type { PipelineTaskId } from "./types.js";
 import { runWatchdog } from "./watchdog.js";
 
@@ -88,6 +89,7 @@ Usage:
   hc bot-add <ID> --name <名称> --areas <A,B> [--budget 0.35] [--dir <path>]
   hc sync-crew [--dir <path>] [--mode compact|per-area] [--areas A,B,C]
   hc approve-greybox [--dir <path>] [--revoke]
+  hc simready <query...> [--cat <cat>] [--domain <domain>] [--limit 15] [--dir <path>] [--json]
   hc test-guardrails [--bot BUILDER-A] [--dir <path>]
   hc run "<prompt>" [--bot DIRECTOR] [--dir <path>] [--provider ...] [--model ...] [--base-url ...]
 
@@ -514,6 +516,32 @@ async function main(): Promise<void> {
       } else {
         fs.writeFileSync(marker, `Greybox approved via hc CLI at ${new Date().toISOString()}\n`, "utf-8");
         console.log(`Approved Phase 2 greybox: ${marker}`);
+      }
+      code = 0;
+      break;
+    }
+    case "simready": {
+      const dir = resolveDirArg(flags);
+      const res = searchSimReadyCatalog({
+        query: positionals.join(" "),
+        category: flagStr(flags, "cat"),
+        domain: flagStr(flags, "domain"),
+        limit: flagNum(flags, "limit") ?? 15,
+        projectRoot: dir || undefined,
+      });
+      if (!res.ok) {
+        console.error(res.error || "SimReady catalog unavailable");
+        code = 1;
+        break;
+      }
+      if (flagBool(flags, "json")) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.log(`NVIDIA SimReady Catalog (${res.totalAssets} props, CC-BY-4.0) -> ${res.matches.length} matches:`);
+        for (const m of res.matches) {
+          const state = m.materializedInProject ? "project-ready" : m.cachedInGlobalCache ? "cached-offline" : "on-demand";
+          console.log(`  ${m.id} | ${m.name} | cat=${m.cat} | domain=${m.domain} | ${state}`);
+        }
       }
       code = 0;
       break;

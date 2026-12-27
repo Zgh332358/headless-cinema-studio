@@ -1,10 +1,12 @@
 """Story-aware 2K/4K real-world CC0/Open-Source asset pre-fetcher for Headless Cinema.
-Pre-downloads shared Poly Haven HDRIs, 2K PBR textures, and 2K 3D scanned models BEFORE parallel
-zone builders start so agents assemble real scans instead of building primitive boxes in bmesh.
+Pre-downloads shared Poly Haven HDRIs, 2K PBR textures, 2K 3D scanned models, and optional
+NVIDIA SimReady OpenUSD 3D props (CC-BY-4.0, converted once to reusable Cycles .blend cache)
+BEFORE parallel zone builders start so agents assemble real scans instead of primitive boxes.
 
 Usage:
-  .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py [--preset auto|backyard|urban|interior]
+  .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py [--preset auto|backyard|urban|interior|warehouse|kitchen|workshop|medical]
   .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py --models "bench,lamp,trash,plant" --textures "asphalt,concrete,tile,metal" --hdri "overcast"
+  .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py --preset interior --simready "chair office,vintage fan,ceiling lamp"
 """
 from __future__ import annotations
 
@@ -98,7 +100,7 @@ def _opt(av: list[str], name: str, default=None):
 
 def _infer_preset(cfg: dict) -> str:
     explicit = str(cfg.get("asset_preset", "")).strip().lower()
-    if explicit in ("urban", "interior", "backyard"):
+    if explicit in ("urban", "interior", "backyard", "warehouse", "kitchen", "workshop", "medical"):
         return explicit
     blob = (
         str(cfg.get("project_name", ""))
@@ -107,11 +109,65 @@ def _infer_preset(cfg: dict) -> str:
         + " "
         + " ".join(str(a) for a in cfg.get("scene_areas", []))
     ).lower()
+    if any(w in blob for w in ("warehouse", "factory", "depot", "logistics", "pallet", "cargo", "dock")):
+        return "warehouse"
+    if any(w in blob for w in ("kitchen", "cafe", "restaurant", "diner", "bakery")):
+        return "kitchen"
+    if any(w in blob for w in ("workshop", "garage", "auto", "repair", "mechanic", "tool")):
+        return "workshop"
+    if any(w in blob for w in ("hospital", "clinic", "medical", "ward", "lab")):
+        return "medical"
     if any(w in blob for w in ("metro", "subway", "station", "street", "city", "urban", "exit", "road", "rain", "escalator")):
         return "urban"
     if any(w in blob for w in ("office", "corridor", "lobby", "apartment", "studio", "hallway")):
         return "interior"
     return "backyard"
+
+
+def _fetch_simready_props(preset: str, explicit_queries: list[str], max_props: int) -> int:
+    try:
+        import simready as SR  # noqa: E402
+    except Exception as exc:
+        print(f"  WARN SimReady helper unavailable: {exc}")
+        return 0
+
+    default_queries_by_preset: dict[str, list[str]] = {
+        "interior": ["chair office", "ceiling lamp", "vintage fan", "cabinet"],
+        "warehouse": ["box cardboard", "pallet", "crate", "rack"],
+        "kitchen": ["kitchenware", "dishware plate", "appliance", "cookware"],
+        "workshop": ["handTool", "compressor", "paint", "powerTool"],
+        "medical": ["chair hospital", "sterilising", "xray"],
+    }
+    queries = explicit_queries if explicit_queries else default_queries_by_preset.get(preset, [])
+    if not queries:
+        return 0
+
+    print(f"\n=== NVIDIA SimReady 3D Props (CC-BY-4.0, offline index + shared cache, preset={preset}) ===")
+    picked_ids: list[str] = []
+    for q in queries:
+        if len(picked_ids) >= max_props:
+            break
+        terms = [t for t in re.split(r"[\s/_-]+", q.strip()) if t]
+        try:
+            hits = SR.search_catalog(terms, limit=3)
+        except Exception as exc:
+            print(f"  WARN SimReady catalog search skipped ({exc})")
+            return 0
+        for h in hits:
+            aid = h["id"]
+            if aid not in picked_ids:
+                picked_ids.append(aid)
+                break
+
+    fetched = 0
+    for aid in picked_ids:
+        try:
+            print(f"  [SIMREADY] {aid}")
+            SR.fetch_asset(aid)
+            fetched += 1
+        except Exception as exc:
+            print(f"  WARN SimReady fetch failed for {aid} (falling back cleanly): {exc}")
+    return fetched
 
 
 def main() -> int:
@@ -124,6 +180,9 @@ def main() -> int:
     custom_models = [x.strip() for x in (_opt(av, "models", "") or "").split(",") if x.strip()]
     custom_textures = [x.strip() for x in (_opt(av, "textures", "") or "").split(",") if x.strip()]
     custom_hdri = (_opt(av, "hdri", "") or "").strip()
+    simready_queries = [x.strip() for x in (_opt(av, "simready", "") or "").split(",") if x.strip()]
+    simready_limit = max(1, int(_opt(av, "simready-limit", "4") or "4"))
+    no_simready = "--no-simready" in av
 
     print(f"=== 1. Poly Haven 4K HDRI + 2K PBR Textures + 2K Scanned 3D Models (preset={preset}) ===")
     for t in ("hdris", "textures", "models"):
@@ -225,8 +284,15 @@ def main() -> int:
     if preset != "backyard":
         print(f"\n=== 2. ambientCG 2K Surface Imperfections (preset={preset}) ===")
         _run("acg.py", "get", "SurfaceImperfections003", "2K", "JPG")
-        print(f"\nDone fetching {preset} real-world CC0 asset pack ({len(picked_textures)} textures, {len(picked_models)} 3D models).")
+        sr_count = 0 if no_simready else _fetch_simready_props(preset, simready_queries, simready_limit)
+        print(
+            f"\nDone fetching {preset} real-world asset pack ({len(picked_textures)} textures, "
+            f"{len(picked_models)} Poly Haven models, {sr_count} SimReady props)."
+        )
         return 0
+
+    if not no_simready and simready_queries:
+        _fetch_simready_props(preset, simready_queries, simready_limit)
 
     print("\n=== 2. ambientCG 2K Real Leaf Scans & Surface Imperfections ===")
     for aid in ("LeafSet024", "LeafSet010", "SurfaceImperfections003"):

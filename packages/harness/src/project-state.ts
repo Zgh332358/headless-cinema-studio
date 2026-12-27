@@ -191,6 +191,18 @@ export function initProjectFromTemplate(
   };
   copyDir(tpl, dest);
 
+  // Also seed the compact offline NVIDIA SimReady catalog (~490 KB, 3,285 props) into assets/
+  const packDir = resolvePackDir("blender-pov");
+  if (packDir) {
+    const srCatalogSrc = path.join(packDir, "catalogs", "simready_catalog.json");
+    const srCatalogDst = path.join(dest, "assets", "simready_catalog.json");
+    if (fs.existsSync(srCatalogSrc) && !fs.existsSync(srCatalogDst)) {
+      fs.mkdirSync(path.dirname(srCatalogDst), { recursive: true });
+      fs.copyFileSync(srCatalogSrc, srCatalogDst);
+      copiedFiles++;
+    }
+  }
+
   const cfgPath = path.join(dest, "config.json");
   if (fs.existsSync(cfgPath) && options) {
     try {

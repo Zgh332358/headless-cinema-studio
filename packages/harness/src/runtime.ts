@@ -23,6 +23,7 @@ import {
   type ImageContent,
   type Model,
 } from "@mariozechner/pi-ai";
+import { searchSimReadyCatalog } from "./simready-catalog.js";
 import {
   buildA2AAgentCards,
   buildOrchestratorAgentCard,
@@ -4617,10 +4618,48 @@ export class CinemaHarnessRuntime {
       },
     };
 
+    const searchSimReadyTool: AgentTool<any> = {
+      name: "search_simready",
+      label: "Search NVIDIA SimReady 3D Catalog (Offline)",
+      description:
+        "Search the built-in offline catalog of ~3,285 NVIDIA SimReady OpenUSD 3D props (CC-BY-4.0: furniture, kitchen, appliances, decor, lighting, warehouse, workshop, medical, urban) by keyword/category/domain in 0ms. Use before building primitive furniture/props in bmesh; fetch selected IDs via `tools/simready.py get <id>` (auto-caches Cycles .blend with relative textures and appends Collection `SR_<id>`).",
+      parameters: Type.Object({
+        query: Type.Optional(Type.String({ description: "Space-separated search keywords, e.g. 'office chair', 'vintage fan', 'cardboard box', 'coffee mug'" })),
+        category: Type.Optional(Type.String({ description: "Optional prefix category filter, e.g. furniture, appliance, kitchenware, decor, lighting, box, handTool" })),
+        domain: Type.Optional(
+          Type.String({ description: "Optional domain filter: interior, kitchen, warehouse, workshop, urban, medical, general" }),
+        ),
+        limit: Type.Optional(Type.Number({ description: "Max results to return (default 12, max 50)" })),
+      }),
+      execute: async (_id, rawParams) => {
+        const params = rawParams as { query?: string; category?: string; domain?: string; limit?: number };
+        const res = searchSimReadyCatalog({
+          query: params.query,
+          category: params.category,
+          domain: params.domain,
+          limit: params.limit ?? 12,
+          projectRoot: getRoot() || undefined,
+        });
+        if (!res.ok) throw new Error(res.error || "SimReady catalog unavailable");
+        const lines = res.matches.map(
+          (m) =>
+            `- ${m.id} (${m.name}) | cat=${m.cat} | domain=${m.domain} | collection=${m.collectionName} | cached=${
+              m.materializedInProject ? "project" : m.cachedInGlobalCache ? "global-offline" : "on-demand"
+            }`,
+        );
+        const header = `Found ${res.matches.length} / ${res.totalAssets} NVIDIA SimReady props (CC-BY-4.0). Fetch any ID with: tools/simready.py get <id>`;
+        return {
+          content: [{ type: "text", text: [header, ...lines].join("\n") }],
+          details: { count: res.matches.length, totalAssets: res.totalAssets, matches: res.matches },
+        };
+      },
+    };
+
     const baseTools: AgentTool<any>[] = [
       readTool,
       listDirTool,
       grepFilesTool,
+      searchSimReadyTool,
       writeTool,
       editTool,
       runBlenderTool,

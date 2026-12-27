@@ -6,6 +6,7 @@ export * from "./a2a.js";
 export * from "./store.js";
 export * from "./sqlite-store.js";
 export * from "./project-state.js";
+export * from "./simready-catalog.js";
 export * from "./pipeline.js";
 export * from "./watcher.js";
 export * from "./runtime.js";
