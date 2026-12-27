@@ -396,6 +396,7 @@ export interface ModelCatalogResponse {
 export interface SafeModelConfig {
   high: SafeTierConfig;
   fast: SafeTierConfig;
+  fallbackVision?: SafeTierConfig | null;
   providers?: SafeProviderProfile[];
   concurrency?: ConcurrencyRuntimeSnapshot;
 }

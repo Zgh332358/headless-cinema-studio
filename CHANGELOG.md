@@ -5,6 +5,38 @@ All notable changes to **Headless Cinema Studio** are documented in this file.
 
 ---
 
+## [Unreleased] — 2026-12-27
+
+### Added · 新增功能
+
+- **Dynamic `config.json["scene_areas"]` Crew Roster Sync / 按项目区域动态同步剧组与围栏** (`acd2f4a`)
+  - Auto-aligns builder bots, Path Fences, and Completion Gates to custom story `scene_areas` on fresh projects while pruning idle unused template bots (preserving any bot with real cost/history).
+  - Added `sync_crew_to_areas` Director tool, `POST /api/roster/sync-areas`, CLI `hc sync-crew`, and a one-click **Sync Areas / 同步区域** button in `WorkflowGraphPane`.
+- **Phase 2 Animated Greybox MP4 Previs & Human `board/GREYBOX_APPROVED` Gate / 动态灰盒预演 MP4 与人工签字门禁** (`acd2f4a`)
+  - Added `greybox_previs` pipeline task (fast clay sampled render + real-time preview MP4 `stills/greybox_previs.mp4`).
+  - Code-locked `board/GREYBOX_APPROVED` against all agents (including `DIRECTOR`) and hard-blocked Phase 3 zone-builder dispatches until human operator approval via footer **GREYBOX OK**, `POST /api/gate`, or `hc approve-greybox`.
+- **First-Class Structured Sub-Bot Tools / 一等结构化子 Bot 工具链** (`acd2f4a`)
+  - Upgraded `read` with 1-based `startLine`/`endLine` pagination and added cross-platform `list_dir`, `grep_files`, `run_blender` (guaranteed `tools/q.py -b -Y --factory-startup`), and `board_mail` (`board/inbox/` atomic mailbox with `DIRECTOR <-> MANAGER` aliasing).
+- **451 Fallback Vision Model Routing & Anti-Rubber-Stamp `CRITIC` Gate / 451 备选视觉模型兜底与反盲审门禁**
+  - Added configurable `fallbackVision` model (in `SettingsDialog`, `POST /api/config`, SQLite with zero plaintext keys) that automatically fails over when `CRITIC` or sub-bots hit upstream HTTP `451` on real reference photos.
+  - Added code-enforced `auditCriticApprovalIntegrity()` rejecting blind approvals (`COMPLETION_GATE_BLIND_APPROVAL`), `< 7.0` score contradictions (`COMPLETION_GATE_SCORE_CONTRADICTION`), and omitted `scene_areas` (`COMPLETION_GATE_OMITTED_AREAS`), paired with the `CG-Tell-First` protocol in `hc-critic/SKILL.md`.
+- **Render Throughput, Dual-Profile Encoding & Story-Aware CC0 3D Asset Fetch / 批渲吞吐、双档压片与题材自适应 3D 资产预取**
+  - Raised `render/batch.py` default `--chunk` from `10` to `50` to leverage Cycles `use_persistent_data`.
+  - Added `--profile master|web` and `--web-copy` (12 Mbps capped lightweight share copy) to `post/encode.py`, and story-aware `--preset auto|urban|interior|backyard` + `--models`/`--textures` support to `tools/fetch_scene_assets.py`.
+
+### Fixed · 问题修复
+
+- **Incremental SQLite Persistence, Turn Loop Breaker, 429 Backoff & Guardrail/State Hardening** (`2a90da3`)
+  - Replaced full-DB `DELETE` + rewrite persistence with dirty-tracked per-bot incremental upserts (`saveBotIncremental` / `saveMeta`) and `PRAGMA wal_checkpoint(TRUNCATE)` on shutdown.
+  - Added active-turn live image cap (`ACTIVE_TURN_MAX_LIVE_IMAGES = 3`), duplicate text `read()` deduplication, per-turn tool step breaker (`80` sub-bot / `140` Director), consecutive duplicate-read loop guard, and transient HTTP `429`/network exponential backoff (`createRetryingStream`).
+  - Locked `render/APPROVED` against `DIRECTOR`, eliminated Command Fence false positives on quoted PowerShell `'tools\q.py' gpu` and read-only `Get-Process blender`, enforced `blender_check`/`audio_check` freshness, and fixed `project-state.ts` (`film.width/height`, real `.slots/*.lock` OS byte-lock probe, honest `null` audio telemetry, and dynamic `comparePairs`).
+
+### Testing · 自动化测试
+
+- Expanded `packages/harness/test/harness.test.mjs` from **14** to **24 passing unit & integration test suites** (Tests #15–#24 covering incremental SQLite + WAL truncation, active-turn image cap / loop breaker / 429 retry, guardrail/staleness hardening, `.slots` OS lock probing, dynamic `scene_areas` sync, Phase 2 greybox approval gate, structured tools, 451 fallback vision failover, anti-rubber-stamp `CRITIC` integrity gate, and template script upgrades).
+
+---
+
 ## [Unreleased] — 2026-12-26
 
 ### Added · 新增功能

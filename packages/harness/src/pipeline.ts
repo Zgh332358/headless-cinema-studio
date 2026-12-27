@@ -243,11 +243,22 @@ function buildCommand(
       }
       const outName = (req.outName || "final_cut.mp4").replace(/[^A-Za-z0-9._-]/g, "");
       const outRel = `render/${outName.endsWith(".mp4") ? outName : `${outName}.mp4`}`;
-      const args = [rel("post", "encode.py"), "--frames-dir", "render/developed", "--out", outRel];
+      const encodeScript = rel("post", "encode.py");
+      const args = [encodeScript, "--frames-dir", "render/developed", "--out", outRel];
       if (fs.existsSync(path.join(projectRoot, "audio", "mix.wav"))) {
         args.push("--audio", "audio/mix.wav");
       }
-      if (req.preview) args.push("--preview");
+      if (req.preview) {
+        args.push("--preview");
+      } else {
+        try {
+          if (fs.readFileSync(encodeScript, "utf-8").includes("--web-copy")) {
+            args.push("--web-copy");
+          }
+        } catch {
+          // ignore read check
+        }
+      }
       return { ok: true, label: `FFmpeg 压制成片 (${outRel})`, exe: py, args };
     }
     default: {

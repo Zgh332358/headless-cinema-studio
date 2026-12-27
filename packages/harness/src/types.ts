@@ -227,10 +227,11 @@ export interface UserPrefs {
   recentProjects?: string[];
   /** Saved non-secret provider endpoint profiles (never contains apiKey) */
   providerProfiles?: ProviderEndpointProfile[];
-  /** Initial default dual-tier model configs (never contains apiKey) */
+  /** Initial default dual-tier model configs + optional 451 fallback vision model (never contains apiKey) */
   defaultModelConfig?: {
     high: Omit<ProviderConfig, "apiKey">;
     fast: Omit<ProviderConfig, "apiKey">;
+    fallbackVision?: Omit<ProviderConfig, "apiKey">;
   };
   /** Saved non-secret per-subagent default endpoints (never contains apiKey) */
   botEndpoints?: Record<string, Omit<ProviderConfig, "apiKey">>;
@@ -298,6 +299,7 @@ export interface PersistedHarnessState {
   globalConfig: {
     high: Omit<ProviderConfig, "apiKey">;
     fast: Omit<ProviderConfig, "apiKey">;
+    fallbackVision?: Omit<ProviderConfig, "apiKey">;
   };
   providerProfiles?: ProviderEndpointProfile[];
   bots: PersistedBotSnapshot[];

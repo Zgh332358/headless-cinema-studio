@@ -65,6 +65,7 @@ interface SettingsDialogProps {
   onSaveDefaults: (payload: {
     high: { provider: string; modelId: string; baseUrl: string; apiKey?: string };
     fast: { provider: string; modelId: string; baseUrl: string; apiKey?: string };
+    fallbackVision?: { provider: string; modelId: string; baseUrl: string; apiKey?: string } | null;
     applyToBots?: boolean;
   }) => Promise<boolean>;
   onApplyDefaultsToAll: () => Promise<boolean>;
@@ -174,6 +175,10 @@ export function SettingsDialog({
   const [fastModel, setFastModel] = useState("step-2-mini");
   const [fastUrl, setFastUrl] = useState("https://api.stepfun.com/v1");
   const [fastKey, setFastKey] = useState("");
+  const [fbProvider, setFbProvider] = useState("");
+  const [fbModel, setFbModel] = useState("");
+  const [fbUrl, setFbUrl] = useState("");
+  const [fbKey, setFbKey] = useState("");
   const [storeDefaultKeychain, setStoreDefaultKeychain] = useState(true);
   const [savingDefaults, setSavingDefaults] = useState(false);
 
@@ -218,6 +223,9 @@ export function SettingsDialog({
       setFastProvider(config.fast.provider);
       setFastModel(config.fast.modelId);
       setFastUrl(config.fast.baseUrl);
+      setFbProvider(config.fallbackVision?.provider || "");
+      setFbModel(config.fallbackVision?.modelId || "");
+      setFbUrl(config.fallbackVision?.baseUrl || "");
     }
     if (savedProfiles.length > 0) {
       loadProviderIntoEditor(savedProfiles[0]);
@@ -479,6 +487,8 @@ export function SettingsDialog({
     try {
       const hp = highProvider.trim();
       const fp = fastProvider.trim();
+      const fbp = fbProvider.trim();
+      const fbm = fbModel.trim();
       const ok = await onSaveDefaults({
         high: {
           provider: hp,
@@ -492,6 +502,15 @@ export function SettingsDialog({
           baseUrl: fastUrl.trim(),
           ...(fastKey.trim() ? { apiKey: fastKey.trim() } : {}),
         },
+        fallbackVision:
+          fbp && fbm
+            ? {
+                provider: fbp,
+                modelId: fbm,
+                baseUrl: fbUrl.trim(),
+                ...(fbKey.trim() ? { apiKey: fbKey.trim() } : {}),
+              }
+            : null,
         applyToBots: false,
       });
       if (!ok) return;
@@ -499,9 +518,11 @@ export function SettingsDialog({
       if (isTauriDesktop() && storeDefaultKeychain) {
         if (highKey.trim()) await saveKeychainSecret(`provider:${hp}`, highKey.trim());
         if (fastKey.trim()) await saveKeychainSecret(`provider:${fp}`, fastKey.trim());
+        if (fbp && fbKey.trim()) await saveKeychainSecret(`provider:${fbp}`, fbKey.trim());
       }
       setHighKey("");
       setFastKey("");
+      setFbKey("");
     } finally {
       setSavingDefaults(false);
     }
@@ -1397,6 +1418,91 @@ export function SettingsDialog({
                           type="password"
                           value={fastKey}
                           onChange={(e) => setFastKey(e.target.value)}
+                          placeholder="留空沿用已有密钥或环境变量"
+                          className={inputCls}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* 451 Fallback Vision Model */}
+                  <div className="rounded-[6px] border border-[#2a2520] bg-[#100f0f] p-3.5">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-medium text-[#eceae6]">
+                          451 备选视觉模型（可选 · 防 CRITIC 审片撞风控盲审）
+                        </span>
+                        <p className="mt-0.5 text-[10.5px] text-[#7c7872]">
+                          当主模型读取实拍参考照触发 HTTP 451 内容风控时，自动隔离上下文并切换此视觉模型完成审片。
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {fbProvider && fbModel && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFbProvider("");
+                              setFbModel("");
+                              setFbUrl("");
+                              setFbKey("");
+                            }}
+                            className="rounded-[4px] border border-[#2a2725] px-1.5 py-0.5 text-[10px] text-[#8a867f] hover:text-[#eceae6] cursor-pointer"
+                          >
+                            清空
+                          </button>
+                        )}
+                        <Badge
+                          variant={
+                            config?.fallbackVision
+                              ? config.fallbackVision.hasKey
+                                ? "ok"
+                                : "warn"
+                              : "default"
+                          }
+                        >
+                          <KeyRound className="h-2.5 w-2.5" />
+                          {config?.fallbackVision
+                            ? config.fallbackVision.hasKey
+                              ? "已启用"
+                              : "未配置密钥"
+                            : "未启用"}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                        <span>备选提供商（如 google / openai / anthropic）</span>
+                        <input
+                          value={fbProvider}
+                          onChange={(e) => setFbProvider(e.target.value)}
+                          placeholder="例如 google 或 openai"
+                          className={inputCls}
+                        />
+                      </label>
+                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                        <span>备选视觉模型 ID</span>
+                        <input
+                          value={fbModel}
+                          onChange={(e) => setFbModel(e.target.value)}
+                          placeholder="例如 gemini-2.5-pro 或 gpt-4.1"
+                          className={inputCls}
+                        />
+                      </label>
+                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                        <span>接口地址（留空使用内置默认地址）</span>
+                        <input
+                          value={fbUrl}
+                          onChange={(e) => setFbUrl(e.target.value)}
+                          placeholder="https://..."
+                          className={inputCls}
+                        />
+                      </label>
+                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                        <span>API Key（留空沿用该提供商密钥池或环境变量）</span>
+                        <input
+                          type="password"
+                          value={fbKey}
+                          onChange={(e) => setFbKey(e.target.value)}
                           placeholder="留空沿用已有密钥或环境变量"
                           className={inputCls}
                         />

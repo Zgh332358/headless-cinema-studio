@@ -235,6 +235,9 @@ export class SqliteHarnessStore {
         globalConfig: {
           high: stripApiKey(legacy.globalConfig?.high || {}),
           fast: stripApiKey(legacy.globalConfig?.fast || {}),
+          ...(legacy.globalConfig?.fallbackVision?.provider && legacy.globalConfig?.fallbackVision?.modelId
+            ? { fallbackVision: stripApiKey(legacy.globalConfig.fallbackVision) }
+            : {}),
         },
         bots: (legacy.bots || []).map((b) => ({
           ...b,
@@ -266,6 +269,9 @@ export class SqliteHarnessStore {
         globalConfig = {
           high: stripApiKey(parsed?.high || globalConfig.high),
           fast: stripApiKey(parsed?.fast || globalConfig.fast),
+          ...(parsed?.fallbackVision?.provider && parsed?.fallbackVision?.modelId
+            ? { fallbackVision: stripApiKey(parsed.fallbackVision) }
+            : {}),
         };
       } catch {
         // use defaults
@@ -366,6 +372,9 @@ export class SqliteHarnessStore {
     const safeGlobal = {
       high: stripApiKey(state.globalConfig.high),
       fast: stripApiKey(state.globalConfig.fast),
+      ...(state.globalConfig.fallbackVision?.provider && state.globalConfig.fallbackVision?.modelId
+        ? { fallbackVision: stripApiKey(state.globalConfig.fallbackVision) }
+        : {}),
     };
 
     const upsertMeta = db.prepare(
@@ -473,6 +482,9 @@ export class SqliteHarnessStore {
     const safeGlobal = {
       high: stripApiKey(state.globalConfig.high),
       fast: stripApiKey(state.globalConfig.fast),
+      ...(state.globalConfig.fallbackVision?.provider && state.globalConfig.fallbackVision?.modelId
+        ? { fallbackVision: stripApiKey(state.globalConfig.fallbackVision) }
+        : {}),
     };
     const upsertMeta = db.prepare(
       "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",

@@ -313,6 +313,118 @@ function extractCriticVerdict(markdown: string): string | null {
   return m ? m[1].toUpperCase() : null;
 }
 
+const BLIND_AUDIT_ADMISSION_RE =
+  /no\s+real[- ]?photo\s+files?\s+were\s+opened|real[- ]?photo\s+(?:reference\s+)?opening\s+was\s+avoided|did\s+not\s+open\s+.*reference|reused\s+as\s+text\s+only|未打开.*实拍|未打开.*参考照|跳过.*参考照/i;
+
+/**
+ * Code-enforced anti-rubber-stamp verification on CRITIC `APPROVE_FOR_FREEZE` verdicts:
+ *  1. Forbids blind approval when real photos exist in `review/reference/` yet were skipped/omitted;
+ *  2. Rejects score contradictions (any area mean < 7.0 alongside `APPROVE_FOR_FREEZE`);
+ *  3. Enforces Zero Silent Omissions against `config.json["scene_areas"]`.
+ */
+export function auditCriticApprovalIntegrity(
+  projectRoot: string,
+  scoreMd: string,
+  notesMd: string,
+): GuardrailResult {
+  const combined = `${scoreMd}\n${notesMd}`;
+
+  // 1. Check real reference photos in review/reference/
+  const refDir = path.join(projectRoot, "review", "reference");
+  let refImages: string[] = [];
+  if (fs.existsSync(refDir)) {
+    try {
+      refImages = fs
+        .readdirSync(refDir)
+        .filter((f) => /\.(jpg|jpeg|png|webp)$/i.test(f));
+    } catch {
+      refImages = [];
+    }
+  }
+  if (refImages.length > 0) {
+    const admittedBlind = BLIND_AUDIT_ADMISSION_RE.test(combined);
+    const mentionsAnyRef =
+      /review[\\/]reference[\\/]|cmp_|--compare|compare_/i.test(combined) ||
+      refImages.some((f) => combined.toLowerCase().includes(f.toLowerCase()));
+    if (admittedBlind || !mentionsAnyRef) {
+      const reason =
+        `[完工门禁打回 · 禁止盲审放行] review/reference/ 存在 ${refImages.length} 张真实参考照片（如 ${refImages[0]}），` +
+        `但本轮审片未打开/对照真实参考照即给出 APPROVE_FOR_FREEZE。若主模型触发 451 风控，请在「设置 -> 初始默认值」配置 451 备选视觉模型后重审。`;
+      return {
+        ok: false,
+        code: "COMPLETION_GATE_BLIND_APPROVAL",
+        reason,
+        details: { refImages, admittedBlind, mentionsAnyRef, failures: [reason] },
+      };
+    }
+  }
+
+  // 2. Check quantitative area table for score contradictions (< 7.0 alongside APPROVE_FOR_FREEZE)
+  const lowAreas: { area: string; mean: number }[] = [];
+  for (const rawLine of scoreMd.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("|") || /^\|[\s:-]+\|/.test(line)) continue;
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((c) => c.replace(/\*/g, "").trim());
+    if (cells.length < 5) continue;
+    const areaCell = cells[0].toUpperCase();
+    if (!/^[A-Z0-9_-]{2,24}$/.test(areaCell) || areaCell === "AREA") continue;
+    const nums = cells
+      .slice(1)
+      .map((c) => {
+        const m = c.match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*10)?$/);
+        return m ? Number(m[1]) : NaN;
+      })
+      .filter((n) => Number.isFinite(n) && n >= 0 && n <= 10);
+    if (nums.length >= 2) {
+      const mean = nums[nums.length - 1];
+      if (mean < 7.0) {
+        lowAreas.push({ area: areaCell, mean });
+      }
+    }
+  }
+  if (lowAreas.length > 0) {
+    const desc = lowAreas.map((a) => `${a.area}=${a.mean}`).join("、");
+    const reason = `[完工门禁打回 · 评分与结论矛盾] SCOREBOARD.md 存在低于 7.0 分的区域（${desc}），严禁同时签发 APPROVE_FOR_FREEZE！请改为 BLOCK_FREEZE 并打回对应区域返工。`;
+    return {
+      ok: false,
+      code: "COMPLETION_GATE_SCORE_CONTRADICTION",
+      reason,
+      details: { lowAreas, failures: [reason] },
+    };
+  }
+
+  // 3. Zero Silent Omissions against config.json["scene_areas"]
+  const cfgPath = path.join(projectRoot, "config.json");
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+      const sceneAreas: string[] = Array.isArray(cfg?.scene_areas)
+        ? cfg.scene_areas.map((a: unknown) => String(a || "").trim().toUpperCase()).filter(Boolean)
+        : [];
+      if (sceneAreas.length > 0) {
+        const upperScore = scoreMd.toUpperCase();
+        const omitted = sceneAreas.filter((area) => !new RegExp(`\\b${area}\\b`).test(upperScore));
+        if (omitted.length > 0) {
+          const reason = `[完工门禁打回 · 审片静默漏项] SCOREBOARD.md 遗漏了 config.json["scene_areas"] 中的区域：${omitted.join("、")}。所有区域必须逐项打分后方可放行。`;
+          return {
+            ok: false,
+            code: "COMPLETION_GATE_OMITTED_AREAS",
+            reason,
+            details: { omitted, failures: [reason] },
+          };
+        }
+      }
+    } catch {
+      // ignore malformed config
+    }
+  }
+
+  return { ok: true, code: "CRITIC_INTEGRITY_OK", reason: "审片完整性核验通过。" };
+}
+
 /**
  * HOOK 4: Phase 2 Human-in-the-Loop Greybox Approval Gate.
  * Prevents DIRECTOR from rushing into Phase 3 zone-builder production on a new film
@@ -583,9 +695,13 @@ export function checkCompletionGate(
 
     const scoreStat = fs.statSync(score);
     const notesStat = fs.statSync(notes);
+    let scoreMd = "";
+    let notesMd = "";
     let verdict: string | null = null;
     try {
-      verdict = extractCriticVerdict(fs.readFileSync(score, "utf-8"));
+      scoreMd = fs.readFileSync(score, "utf-8");
+      notesMd = fs.readFileSync(notes, "utf-8");
+      verdict = extractCriticVerdict(scoreMd);
     } catch {
       verdict = null;
     }
@@ -615,6 +731,13 @@ export function checkCompletionGate(
           failures: [staleMsg],
         },
       };
+    }
+
+    if (verdict === "APPROVE_FOR_FREEZE") {
+      const integrity = auditCriticApprovalIntegrity(projectRoot, scoreMd, notesMd);
+      if (!integrity.ok) {
+        return integrity;
+      }
     }
 
     return {

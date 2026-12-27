@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   ACTIVE_TURN_MAX_LIVE_IMAGES,
+  auditCriticApprovalIntegrity,
   buildStructuredBlenderInvocation,
   checkCommandFence,
   checkCompletionGate,
@@ -1844,4 +1845,180 @@ test("21. Structured sub-bot tools: paged read, list_dir, grep_files, run_blende
   } finally {
     rmDirSafe(tmpProj);
   }
+});
+
+test("22. 451 Fallback Vision Model routing: zero-secret SQLite persistence and automatic CRITIC failover", async () => {
+  const tmpProj = makeTempDir("hc-fb-vision-");
+  const FB_SECRET = "sk-FALLBACK-VISION-SECRET-NEVER-DISK-888";
+  try {
+    fs.mkdirSync(path.join(tmpProj, "review", "reference"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "review", "reference", "ref_street.jpg"), "JPG_REF", "utf-8");
+
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    let fallbackModelSeen = null;
+
+    const rt = new CinemaHarnessRuntime(tmpProj, {
+      persist: true,
+      watchFiles: false,
+      preset: "compact-7",
+      subBotExecutor: async () => {
+        primaryCalls += 1;
+        return { ok: false, output: "", error: "451 The content you provided or machine outputted is blocked." };
+      },
+      fallbackVisionExecutor: async (_botId, _prompt, fbModel) => {
+        fallbackCalls += 1;
+        fallbackModelSeen = fbModel;
+        fs.writeFileSync(
+          path.join(tmpProj, "review", "NOTES.md"),
+          "# CRITIC Notes\nInspected review/reference/ref_street.jpg side-by-side.\n",
+          "utf-8",
+        );
+        fs.writeFileSync(
+          path.join(tmpProj, "review", "SCOREBOARD.md"),
+          "# Scoreboard\nVERDICT: APPROVE_FOR_FREEZE\nCompared against review/reference/ref_street.jpg.\n",
+          "utf-8",
+        );
+        return { ok: true, output: "Fallback vision audit completed: APPROVE_FOR_FREEZE" };
+      },
+    });
+
+    rt.updateFallbackVisionConfig({
+      provider: "google",
+      modelId: "gemini-2.5-pro",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: FB_SECRET,
+    });
+
+    const safeCfg = rt.getSafeConfig();
+    assert.ok(safeCfg.fallbackVision);
+    assert.equal(safeCfg.fallbackVision.provider, "google");
+    assert.equal(safeCfg.fallbackVision.modelId, "gemini-2.5-pro");
+    assert.equal(safeCfg.fallbackVision.hasKey, true);
+
+    // Primary CRITIC (stepfun/step-5) hits 451 -> auto-fails over to google/gemini-2.5-pro and passes!
+    const dsp = await rt.dispatchBot({ botId: "CRITIC", task: "Audit against real reference photos", autoRework: false });
+    assert.equal(dsp.ok, true);
+    assert.equal(primaryCalls, 1);
+    assert.equal(fallbackCalls, 1);
+    assert.equal(fallbackModelSeen.provider, "google");
+    assert.equal(fallbackModelSeen.modelId, "gemini-2.5-pro");
+    assert.equal(dsp.result.ok, true);
+    assert.equal(dsp.result.gateCode, "COMPLETION_GATE_PASSED");
+
+    // Persistence check: fallbackVision endpoint persists in SQLite with ZERO plaintext API key
+    rt.persistNow();
+    rt.dispose();
+
+    const rawDb = fs.readFileSync(sqliteDbPath(tmpProj)).toString("utf-8");
+    assert.equal(rawDb.includes(FB_SECRET), false, "Fallback vision API key must NEVER be written to SQLite");
+    assert.equal(rawDb.includes("gemini-2.5-pro"), true, "Fallback vision non-secret endpoint must persist in SQLite");
+
+    const rt2 = new CinemaHarnessRuntime(tmpProj, { persist: true, watchFiles: false, preset: "compact-7" });
+    assert.equal(rt2.getSafeConfig().fallbackVision?.modelId, "gemini-2.5-pro");
+    assert.equal(rt2.getSafeConfig().fallbackVision?.provider, "google");
+    rt2.dispose();
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("23. CRITIC anti-rubber-stamp integrity gate: blocks blind approval, <7.0 contradiction, and omitted areas", () => {
+  const tmpProj = makeTempDir("hc-critic-anti-rubber-");
+  try {
+    const criticRole = DEFAULT_ROSTER.find((r) => r.id === "CRITIC");
+    assert.ok(criticRole);
+    fs.writeFileSync(
+      path.join(tmpProj, "config.json"),
+      JSON.stringify({ scene_areas: ["PLATFORM", "STREET", "RAIN", "LIGHT"] }),
+      "utf-8",
+    );
+    fs.mkdirSync(path.join(tmpProj, "review", "reference"), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, "review", "reference", "ref_exit10.jpg"), "REAL_PHOTO", "utf-8");
+
+    const notesPath = path.join(tmpProj, "review", "NOTES.md");
+    const scorePath = path.join(tmpProj, "review", "SCOREBOARD.md");
+
+    // 23a. Blind approval admitting real photos were skipped -> COMPLETION_GATE_BLIND_APPROVAL
+    fs.writeFileSync(notesPath, "No real-photo files were opened in this audit; reused prior notes as text only.\n", "utf-8");
+    fs.writeFileSync(
+      scorePath,
+      [
+        "# SCOREBOARD",
+        "VERDICT: APPROVE_FOR_FREEZE",
+        "| Area | Geo | Mat | Light | Photo | Mean | Gate |",
+        "|---|---|---|---|---|---|---|",
+        "| PLATFORM | 8.0 | 7.0 | 7.0 | 7.0 | **7.25** | PASS |",
+        "| STREET | 8.0 | 7.0 | 7.0 | 7.0 | **7.25** | PASS |",
+        "| RAIN | 7.5 | 7.0 | 7.0 | 7.0 | **7.125** | PASS |",
+        "| LIGHT | 8.0 | 7.0 | 7.0 | 7.0 | **7.25** | PASS |",
+      ].join("\n"),
+      "utf-8",
+    );
+    const blindRes = checkCompletionGate(tmpProj, criticRole);
+    assert.equal(blindRes.ok, false);
+    assert.equal(blindRes.code, "COMPLETION_GATE_BLIND_APPROVAL");
+
+    // 23b. Score contradiction (RAIN mean = 6.5 < 7.0 alongside APPROVE_FOR_FREEZE) -> COMPLETION_GATE_SCORE_CONTRADICTION
+    fs.writeFileSync(notesPath, "Opened review/reference/ref_exit10.jpg side-by-side.\n", "utf-8");
+    const contraScore = [
+      "# SCOREBOARD",
+      "VERDICT: APPROVE_FOR_FREEZE",
+      "Compared against review/reference/ref_exit10.jpg.",
+      "| Area | Geo | Mat | Light | Photo | Mean | Gate |",
+      "|---|---|---|---|---|---|---|",
+      "| PLATFORM | 8.0 | 7.5 | 7.5 | 7.0 | **7.5** | PASS |",
+      "| STREET | 8.0 | 7.5 | 7.0 | 7.0 | **7.375** | PASS |",
+      "| RAIN | 6.5 | 6.5 | 6.5 | 6.5 | **6.5** | FAIL |",
+      "| LIGHT | 8.0 | 7.5 | 7.5 | 7.0 | **7.5** | PASS |",
+    ].join("\n");
+    fs.writeFileSync(scorePath, contraScore, "utf-8");
+    const contraRes = checkCompletionGate(tmpProj, criticRole);
+    assert.equal(contraRes.ok, false);
+    assert.equal(contraRes.code, "COMPLETION_GATE_SCORE_CONTRADICTION");
+
+    // 23c. Omitted area (RAIN missing from SCOREBOARD) -> COMPLETION_GATE_OMITTED_AREAS
+    const omittedScore = [
+      "# SCOREBOARD",
+      "VERDICT: APPROVE_FOR_FREEZE",
+      "Compared against review/reference/ref_exit10.jpg.",
+      "| Area | Geo | Mat | Light | Photo | Mean | Gate |",
+      "|---|---|---|---|---|---|---|",
+      "| PLATFORM | 8.0 | 7.5 | 7.5 | 7.0 | **7.5** | PASS |",
+      "| STREET | 8.0 | 7.5 | 7.0 | 7.0 | **7.375** | PASS |",
+      "| LIGHT | 8.0 | 7.5 | 7.5 | 7.0 | **7.5** | PASS |",
+    ].join("\n");
+    fs.writeFileSync(scorePath, omittedScore, "utf-8");
+    const omittedRes = checkCompletionGate(tmpProj, criticRole);
+    assert.equal(omittedRes.ok, false);
+    assert.equal(omittedRes.code, "COMPLETION_GATE_OMITTED_AREAS");
+
+    // 23d. Honest BLOCK_FREEZE with <7.0 area passes CRITIC gate (valid blocking audit)
+    fs.writeFileSync(scorePath, contraScore.replace("APPROVE_FOR_FREEZE", "BLOCK_FREEZE"), "utf-8");
+    const blockOk = checkCompletionGate(tmpProj, criticRole);
+    assert.equal(blockOk.ok, true);
+    assert.equal(blockOk.details?.verdict, "BLOCK_FREEZE");
+
+    // 23e. Complete APPROVE_FOR_FREEZE with real-photo compare & all areas >= 7.0 passes cleanly
+    const cleanScore = contraScore.replace("| RAIN | 6.5 | 6.5 | 6.5 | 6.5 | **6.5** | FAIL |", "| RAIN | 7.5 | 7.5 | 7.5 | 7.5 | **7.5** | PASS |");
+    fs.writeFileSync(scorePath, cleanScore, "utf-8");
+    const passRes = auditCriticApprovalIntegrity(tmpProj, cleanScore, fs.readFileSync(notesPath, "utf-8"));
+    assert.equal(passRes.ok, true);
+    assert.equal(checkCompletionGate(tmpProj, criticRole).ok, true);
+  } finally {
+    rmDirSafe(tmpProj);
+  }
+});
+
+test("24. Template throughput & delivery upgrades: batch chunk=50, dual-profile encode.py, and story-aware fetch_scene_assets.py", () => {
+  const tplRoot = path.resolve("..", "..", "resources", "packs", "blender-pov", "template");
+  const batchPy = fs.readFileSync(path.join(tplRoot, "render", "batch.py"), "utf-8");
+  const encodePy = fs.readFileSync(path.join(tplRoot, "post", "encode.py"), "utf-8");
+  const fetchPy = fs.readFileSync(path.join(tplRoot, "tools", "fetch_scene_assets.py"), "utf-8");
+
+  assert.equal(batchPy.includes('_opt(av, "chunk", 50)'), true, "batch.py default chunk should be 50 for persistent_data throughput");
+  assert.equal(encodePy.includes("--web-copy"), true, "encode.py must support --web-copy dual delivery");
+  assert.equal(encodePy.includes('maxrate="12M"'), true, "encode.py web profile must cap high-frequency bitrate at 12M");
+  assert.equal(fetchPy.includes("_infer_preset"), true, "fetch_scene_assets.py must support story-aware preset inference");
+  assert.equal(fetchPy.includes('elif preset == "urban":'), true, "fetch_scene_assets.py must include urban 3D COTS model preset");
 });

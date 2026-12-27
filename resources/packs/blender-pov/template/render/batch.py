@@ -6,7 +6,7 @@ Usage:
   .\\venv\\Scripts\\python.exe render\\batch.py test --frames 1,120 --scale 50 --spp 32
 
   # Full resumable render (requires render/APPROVED):
-  .\\venv\\Scripts\\python.exe render\\batch.py run --exr --spp 48 --scale 100 [--start 1 --end 450 --step 1 --chunk 10]
+  .\\venv\\Scripts\\python.exe render\\batch.py run --exr --spp 48 --scale 100 [--start 1 --end 450 --step 1 --chunk 50]
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def main() -> int:
     E.init_utf8()
     av = sys.argv[1:]
     if not av or av[0] not in ("test", "run"):
-        print("Usage: render/batch.py test|run [--exr] [--spp 48] [--scale 100] [--start 1 --end N --step 1 --chunk 10]", file=sys.stderr)
+        print("Usage: render/batch.py test|run [--exr] [--spp 48] [--scale 100] [--start 1 --end N --step 1 --chunk 50]", file=sys.stderr)
         return 2
 
     mode = av[0]
@@ -57,7 +57,8 @@ def main() -> int:
     ext = ".exr" if use_exr else ".jpg"
     spp = int(_opt(av, "spp", cfg.get("film", {}).get("default_spp", {}).get("final", 48)))
     scale = int(_opt(av, "scale", 50 if mode == "test" else 100))
-    chunk = max(1, int(_opt(av, "chunk", 10)))
+    # Default chunk=50 amortizes Blender cold-start + BVH build across 50 frames using Cycles persistent_data
+    chunk = max(1, int(_opt(av, "chunk", 50)))
 
     if mode == "run":
         if not (HERE / "APPROVED").is_file():

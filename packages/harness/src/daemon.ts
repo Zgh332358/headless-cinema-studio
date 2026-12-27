@@ -776,6 +776,9 @@ export async function startHarnessDaemon(
         const applyToBots = Boolean(body.applyToBots);
         if (body.high) runtime.updateModelConfig("high", body.high, { applyToBots });
         if (body.fast) runtime.updateModelConfig("fast", body.fast, { applyToBots });
+        if (body.fallbackVision !== undefined) {
+          runtime.updateFallbackVisionConfig(body.fallbackVision);
+        }
         sendJson(res, 200, {
           ok: true,
           config: runtime.getSafeConfig(),

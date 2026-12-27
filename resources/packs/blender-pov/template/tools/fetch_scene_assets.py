@@ -1,16 +1,10 @@
-"""Production 2K/4K real-world open-source asset pre-fetcher for the 10-agent 'Backyard -> Back Door -> Living Room' film.
-Pre-downloads shared CC0/Public-Domain assets BEFORE the 10 parallel agents start so they never fight over downloads.
+"""Story-aware 2K/4K real-world CC0/Open-Source asset pre-fetcher for Headless Cinema.
+Pre-downloads shared Poly Haven HDRIs, 2K PBR textures, and 2K 3D scanned models BEFORE parallel
+zone builders start so agents assemble real scans instead of building primitive boxes in bmesh.
 
-Downloads:
-  - Poly Haven 4K PureSky HDRI
-  - Poly Haven 2K PBR textures: oak_veneer_01, plastered_wall, concrete_floor_worn_001, weathered_brown_planks,
-    bark_brown_02, farm_soil, withered_grass, rough_linen
-  - Poly Haven 2K 3D scanned models: ArmChair_01, sofa_02, coffee_table_round_01, outdoor_table_chair_set_01,
-    potted plants/shrubs, lamp, mug/books/props (dynamically verified against live Poly Haven catalog!)
-  - ambientCG 2K scans: LeafSet024, LeafSet010, SurfaceImperfections003 (or first verified imperfection pack)
-  - The Met Museum CC0 antique medallion rug texture (object 447487, same as backyard-pov!)
-  - Real open-licensed audio recordings (footsteps, room ambience, birds, breeze) via Wikimedia Commons API
-  - Real reference photographs for CRITIC in review/reference/ via Wikimedia Commons API
+Usage:
+  .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py [--preset auto|backyard|urban|interior]
+  .\\venv\\Scripts\\python.exe tools\\fetch_scene_assets.py --models "bench,lamp,trash,plant" --textures "asphalt,concrete,tile,metal" --hdri "overcast"
 """
 from __future__ import annotations
 
@@ -97,9 +91,41 @@ def _pick_ph(cat: dict, preferred: list[str], terms: list[str]) -> str | None:
     return None
 
 
+def _opt(av: list[str], name: str, default=None):
+    flag = "--" + name
+    return av[av.index(flag) + 1] if flag in av else default
+
+
+def _infer_preset(cfg: dict) -> str:
+    explicit = str(cfg.get("asset_preset", "")).strip().lower()
+    if explicit in ("urban", "interior", "backyard"):
+        return explicit
+    blob = (
+        str(cfg.get("project_name", ""))
+        + " "
+        + str(cfg.get("description", ""))
+        + " "
+        + " ".join(str(a) for a in cfg.get("scene_areas", []))
+    ).lower()
+    if any(w in blob for w in ("metro", "subway", "station", "street", "city", "urban", "exit", "road", "rain", "escalator")):
+        return "urban"
+    if any(w in blob for w in ("office", "corridor", "lobby", "apartment", "studio", "hallway")):
+        return "interior"
+    return "backyard"
+
+
 def main() -> int:
     E.init_utf8()
-    print("=== 1. Poly Haven 4K HDRI + 2K PBR Textures + 2K Scanned 3D Models ===")
+    av = sys.argv[1:]
+    cfg = E.load_config()
+    preset = str(_opt(av, "preset", "auto")).strip().lower()
+    if preset == "auto":
+        preset = _infer_preset(cfg)
+    custom_models = [x.strip() for x in (_opt(av, "models", "") or "").split(",") if x.strip()]
+    custom_textures = [x.strip() for x in (_opt(av, "textures", "") or "").split(",") if x.strip()]
+    custom_hdri = (_opt(av, "hdri", "") or "").strip()
+
+    print(f"=== 1. Poly Haven 4K HDRI + 2K PBR Textures + 2K Scanned 3D Models (preset={preset}) ===")
     for t in ("hdris", "textures", "models"):
         if not (ROOT / "assets" / f"catalog_{t}.json").is_file():
             _run("ph.py", "search", t, "a")
@@ -107,41 +133,87 @@ def main() -> int:
     cat_t = json.loads((ROOT / "assets" / "catalog_textures.json").read_text(encoding="utf-8"))
     cat_m = json.loads((ROOT / "assets" / "catalog_models.json").read_text(encoding="utf-8"))
 
-    # 4K late-afternoon pure sky
-    hid = _pick_ph(cat_h, ["citrus_orchard_road_puresky", "kloofendal_48d_partly_cloudy_puresky", "evening_road_01_puresky"], ["puresky"])
+    # 4K HDRI selection
+    if custom_hdri:
+        hid = _pick_ph(cat_h, [custom_hdri], custom_hdri.lower().split())
+    elif preset == "urban":
+        hid = _pick_ph(cat_h, ["kloofendal_overcast_puresky", "overcast_soil_puresky", "citrus_orchard_road_puresky"], ["overcast", "puresky"])
+    else:
+        hid = _pick_ph(cat_h, ["citrus_orchard_road_puresky", "kloofendal_48d_partly_cloudy_puresky", "evening_road_01_puresky"], ["puresky"])
     if hid:
         print(f"  [HDRI 4K] {hid}")
         _run("ph.py", "hdri", hid, "4k")
 
-    # 2K PBR textures across yard, house exterior, patio, interior
-    tex_specs = [
-        (["oak_veneer_01"], ["oak", "veneer"]),
-        (["plastered_wall", "plastered_wall_02", "rough_plaster_02"], ["plaster", "wall"]),
-        (["concrete_floor_worn_001", "concrete_pavement", "cracked_concrete_wall"], ["concrete", "worn"]),
-        (["weathered_brown_planks", "wood_planks_dirt", "wooden_planks"], ["planks"]),
-        (["bark_brown_02", "bark_willow", "tree_bark_01"], ["bark"]),
-        (["farm_soil", "brown_mud_02"], ["soil"]),
-        (["withered_grass", "leafy_grass", "brown_mud_leaves_01"], ["grass"]),
-        (["rough_linen"], ["linen"]),
-    ]
+    # 2K PBR textures by story preset (+ custom CLI overrides)
+    if preset == "urban":
+        tex_specs = [
+            (["concrete_floor_worn_001", "concrete_pavement"], ["concrete", "worn"]),
+            (["worn_asphalt", "asphalt_02", "asphalt_pit_lane"], ["asphalt"]),
+            (["floor_tiles_04", "floor_tiles_06", "marble_01"], ["floor", "tile"]),
+            (["metal_plate", "brushed_metal", "corrugated_iron"], ["metal", "plate"]),
+            (["concrete_wall_008", "plastered_wall", "rough_plaster_02"], ["concrete", "wall"]),
+            (["pavement_02", "cobblestone_pavement"], ["pavement"]),
+        ]
+        mod_specs = [
+            (["park_bench_01", "wooden_bench_01", "bench_01"], ["bench"]),
+            (["street_lamp_01", "modern_ceiling_lamp_01", "lamp_post"], ["street", "lamp"]),
+            (["trash_can_01", "metal_trash_bin_01", "garbage_bin"], ["trash"]),
+            (["concrete_bollard_01", "bollard_01", "traffic_cone_01"], ["bollard"]),
+            (["electric_box_01", "utility_box_01", "fire_hydrant"], ["hydrant"]),
+            (["potted_plant_01", "shrub_01"], ["plant"]),
+            (["barrier_01", "metal_fence_01", "railing_01"], ["barrier"]),
+        ]
+    elif preset == "interior":
+        tex_specs = [
+            (["oak_veneer_01", "wood_floor_deck"], ["oak", "wood"]),
+            (["plastered_wall", "plastered_wall_02"], ["plaster", "wall"]),
+            (["floor_tiles_04", "concrete_floor_worn_001"], ["tile"]),
+            (["metal_plate"], ["metal"]),
+            (["rough_linen"], ["linen"]),
+        ]
+        mod_specs = [
+            (["ArmChair_01", "modern_arm_chair_01"], ["chair"]),
+            (["coffee_table_round_01", "wooden_table_02"], ["table"]),
+            (["modern_ceiling_lamp_01", "desk_lamp_arm_01", "standing_lamp_01"], ["lamp"]),
+            (["potted_plant_01", "potted_plant_02"], ["potted", "plant"]),
+            (["book_encyclopedia_set_01", "ceramic_mug_01"], ["book"]),
+        ]
+    else:
+        tex_specs = [
+            (["oak_veneer_01"], ["oak", "veneer"]),
+            (["plastered_wall", "plastered_wall_02", "rough_plaster_02"], ["plaster", "wall"]),
+            (["concrete_floor_worn_001", "concrete_pavement", "cracked_concrete_wall"], ["concrete", "worn"]),
+            (["weathered_brown_planks", "wood_planks_dirt", "wooden_planks"], ["planks"]),
+            (["bark_brown_02", "bark_willow", "tree_bark_01"], ["bark"]),
+            (["farm_soil", "brown_mud_02"], ["soil"]),
+            (["withered_grass", "leafy_grass", "brown_mud_leaves_01"], ["grass"]),
+            (["rough_linen"], ["linen"]),
+        ]
+        mod_specs = [
+            (["ArmChair_01", "mid_century_lounge_chair", "modern_arm_chair_01"], ["arm", "chair"]),
+            (["sofa_02", "sofa_03", "Sofa_01"], ["sofa"]),
+            (["coffee_table_round_01", "wooden_table_02"], ["coffee", "table"]),
+            (["outdoor_table_chair_set_01"], ["outdoor", "table"]),
+            (["potted_plant_01", "potted_plant_02", "potted_plant_04"], ["potted", "plant"]),
+            (["fern_02", "shrub_01", "nettle_plant"], ["fern"]),
+            (["watering_can_metal_01", "wooden_crate_01", "terracotta_pot_01"], ["plant", "pot"]),
+            (["brass_vase_01", "ceramic_mug_01", "coffee_cup_01", "book_encyclopedia_set_01"], ["book"]),
+            (["modern_ceiling_lamp_01", "desk_lamp_arm_01", "standing_lamp_01"], ["lamp"]),
+        ]
+
+    for kw in custom_textures:
+        tex_specs.append(([kw], kw.lower().split()))
+    for kw in custom_models:
+        mod_specs.append(([kw], kw.lower().split()))
+
+    picked_textures: list[str] = []
     for pref, terms in tex_specs:
         tid = _pick_ph(cat_t, pref, terms)
-        if tid:
+        if tid and tid not in picked_textures:
+            picked_textures.append(tid)
             print(f"  [TEX 2K] {tid}")
             _run("ph.py", "texture", tid, "2k")
 
-    # 2K 3D scanned furniture, plants & props
-    mod_specs = [
-        (["ArmChair_01", "mid_century_lounge_chair", "modern_arm_chair_01"], ["arm", "chair"]),
-        (["sofa_02", "sofa_03", "Sofa_01"], ["sofa"]),
-        (["coffee_table_round_01", "wooden_table_02"], ["coffee", "table"]),
-        (["outdoor_table_chair_set_01"], ["outdoor", "table"]),
-        (["potted_plant_01", "potted_plant_02", "potted_plant_04"], ["potted", "plant"]),
-        (["fern_02", "shrub_01", "nettle_plant"], ["fern"]),
-        (["watering_can_metal_01", "wooden_crate_01", "terracotta_pot_01"], ["plant", "pot"]),
-        (["brass_vase_01", "ceramic_mug_01", "coffee_cup_01", "book_encyclopedia_set_01"], ["book"]),
-        (["modern_ceiling_lamp_01", "desk_lamp_arm_01", "standing_lamp_01"], ["lamp"]),
-    ]
     picked_models: list[str] = []
     for pref, terms in mod_specs:
         mid = _pick_ph(cat_m, pref, terms)
@@ -149,6 +221,12 @@ def main() -> int:
             picked_models.append(mid)
             print(f"  [MODEL 2K] {mid}")
             _run("ph.py", "model", mid, "2k")
+
+    if preset != "backyard":
+        print(f"\n=== 2. ambientCG 2K Surface Imperfections (preset={preset}) ===")
+        _run("acg.py", "get", "SurfaceImperfections003", "2K", "JPG")
+        print(f"\nDone fetching {preset} real-world CC0 asset pack ({len(picked_textures)} textures, {len(picked_models)} 3D models).")
+        return 0
 
     print("\n=== 2. ambientCG 2K Real Leaf Scans & Surface Imperfections ===")
     for aid in ("LeafSet024", "LeafSet010", "SurfaceImperfections003"):

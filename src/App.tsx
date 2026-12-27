@@ -587,6 +587,7 @@ export default function App() {
   const handleSaveConfig = async (payload: {
     high: { provider: string; modelId: string; baseUrl: string; apiKey?: string };
     fast: { provider: string; modelId: string; baseUrl: string; apiKey?: string };
+    fallbackVision?: { provider: string; modelId: string; baseUrl: string; apiKey?: string } | null;
     applyToBots?: boolean;
   }): Promise<boolean> => {
     try {

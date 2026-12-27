@@ -603,6 +603,12 @@ export interface HarnessRuntimeOptions {
   requireGreyboxApproval?: boolean;
   /** Optional hook used by tests to run sub-bot turns deterministically without a live LLM API key. */
   subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+  /** Optional hook used by tests to simulate automatic 451 fallback vision model execution. */
+  fallbackVisionExecutor?: (
+    botId: string,
+    prompt: string,
+    fallbackModel: ProviderConfig,
+  ) => Promise<SubBotExecutionResult>;
   /** Optional hook used by tests to simulate per-key API concurrency limits without live network calls. */
   concurrencyProbeExecutor?: (ctx: ConcurrencyProbeContext) => Promise<ConcurrencyProbeOutcome>;
 }
@@ -1791,6 +1797,7 @@ export class CinemaHarnessRuntime {
   public globalConfig: {
     high: ProviderConfig;
     fast: ProviderConfig;
+    fallbackVision?: ProviderConfig;
   };
   public providerProfiles = new Map<string, ProviderEndpointProfile>();
   private providerKeys = new Map<string, string>(); // Strictly in-memory ONLY; NEVER persisted
@@ -1802,6 +1809,11 @@ export class CinemaHarnessRuntime {
   private syncGlobalPrefs: boolean;
   private savedBotEndpoints = new Map<string, Omit<ProviderConfig, "apiKey">>();
   private subBotExecutor?: (botId: string, prompt: string) => Promise<SubBotExecutionResult>;
+  private fallbackVisionExecutor?: (
+    botId: string,
+    prompt: string,
+    fallbackModel: ProviderConfig,
+  ) => Promise<SubBotExecutionResult>;
   private concurrencyProbeExecutor?: (ctx: ConcurrencyProbeContext) => Promise<ConcurrencyProbeOutcome>;
   private store: SqliteHarnessStore | null = null;
   private watcher: ProjectFileWatcher;
@@ -1830,6 +1842,7 @@ export class CinemaHarnessRuntime {
     this.watchEnabled = options.watchFiles !== false;
     this.syncGlobalPrefs = options.syncGlobalPrefs === true;
     this.subBotExecutor = options.subBotExecutor;
+    this.fallbackVisionExecutor = options.fallbackVisionExecutor;
     this.concurrencyProbeExecutor = options.concurrencyProbeExecutor;
     this.requireGreyboxApproval = options.requireGreyboxApproval === true;
     if (
@@ -1861,6 +1874,18 @@ export class CinemaHarnessRuntime {
         baseUrl: process.env.HC_FAST_BASE_URL || "https://api.stepfun.com/v1",
         mode: "builtin",
       },
+      ...(process.env.HC_FALLBACK_VISION_PROVIDER && process.env.HC_FALLBACK_VISION_MODEL
+        ? {
+            fallbackVision: {
+              provider: process.env.HC_FALLBACK_VISION_PROVIDER,
+              modelId: process.env.HC_FALLBACK_VISION_MODEL,
+              ...(process.env.HC_FALLBACK_VISION_BASE_URL
+                ? { baseUrl: process.env.HC_FALLBACK_VISION_BASE_URL }
+                : {}),
+              mode: "builtin" as const,
+            },
+          }
+        : {}),
     };
 
     this.seedDefaultProviderProfiles();
@@ -1911,6 +1936,11 @@ export class CinemaHarnessRuntime {
       this.globalConfig.fast = {
         ...this.globalConfig.fast,
         ...stripApiKey(prefs.defaultModelConfig.fast),
+      };
+    }
+    if (prefs.defaultModelConfig?.fallbackVision?.provider && prefs.defaultModelConfig?.fallbackVision?.modelId) {
+      this.globalConfig.fallbackVision = {
+        ...stripApiKey(prefs.defaultModelConfig.fallbackVision),
       };
     }
     if (Array.isArray(prefs.providerProfiles)) {
@@ -1967,6 +1997,9 @@ export class CinemaHarnessRuntime {
         defaultModelConfig: {
           high: stripApiKey(this.globalConfig.high),
           fast: stripApiKey(this.globalConfig.fast),
+          ...(this.globalConfig.fallbackVision?.provider && this.globalConfig.fallbackVision?.modelId
+            ? { fallbackVision: stripApiKey(this.globalConfig.fallbackVision) }
+            : {}),
         },
         botEndpoints,
         maxConcurrentDispatches: this.maxConcurrentDispatches,
@@ -2320,9 +2353,18 @@ export class CinemaHarnessRuntime {
 
   private hydratePersistedState(state: PersistedHarnessState): void {
     // Preserve any in-memory API keys while restoring model routing metadata
+    const prevFbKey = this.globalConfig.fallbackVision?.apiKey;
+    const restoredFb =
+      state.globalConfig.fallbackVision?.provider && state.globalConfig.fallbackVision?.modelId
+        ? {
+            ...state.globalConfig.fallbackVision,
+            ...(prevFbKey ? { apiKey: prevFbKey } : {}),
+          }
+        : this.globalConfig.fallbackVision;
     this.globalConfig = {
       high: { ...state.globalConfig.high, ...(this.globalConfig.high.apiKey ? { apiKey: this.globalConfig.high.apiKey } : {}) },
       fast: { ...state.globalConfig.fast, ...(this.globalConfig.fast.apiKey ? { apiKey: this.globalConfig.fast.apiKey } : {}) },
+      ...(restoredFb ? { fallbackVision: restoredFb } : {}),
     };
 
     if (Array.isArray(state.providerProfiles)) {
@@ -2493,6 +2535,9 @@ export class CinemaHarnessRuntime {
       globalConfig: {
         high: stripApiKey(this.globalConfig.high),
         fast: stripApiKey(this.globalConfig.fast),
+        ...(this.globalConfig.fallbackVision?.provider && this.globalConfig.fallbackVision?.modelId
+          ? { fallbackVision: stripApiKey(this.globalConfig.fallbackVision) }
+          : {}),
       },
       providerProfiles: Array.from(this.providerProfiles.values()),
       bots: Array.from(this.bots.values()).map((b) => this.buildBotSnapshot(b)),
@@ -2536,6 +2581,9 @@ export class CinemaHarnessRuntime {
           globalConfig: {
             high: stripApiKey(this.globalConfig.high),
             fast: stripApiKey(this.globalConfig.fast),
+            ...(this.globalConfig.fallbackVision?.provider && this.globalConfig.fallbackVision?.modelId
+              ? { fallbackVision: stripApiKey(this.globalConfig.fallbackVision) }
+              : {}),
           },
           providerProfiles: Array.from(this.providerProfiles.values()),
         });
@@ -2719,6 +2767,73 @@ export class CinemaHarnessRuntime {
     this.saveGlobalModelPrefs();
     this.emit("config_updated", this.getSafeConfig());
     this.emit("roster_updated", this.getRosterSummary());
+  }
+
+  /**
+   * Configure (or clear with `null`) the optional 451 Fallback Vision Model.
+   * When CRITIC or any sub-bot hits an upstream HTTP 451 content-filter block on real reference photos,
+   * the runtime automatically quarantines the primary context and re-runs the turn on this fallback model.
+   */
+  public updateFallbackVisionConfig(patch: Partial<ProviderConfig> | null): void {
+    if (!patch || (!patch.provider?.trim() && !patch.modelId?.trim())) {
+      delete this.globalConfig.fallbackVision;
+      this.dirtyMeta = true;
+      this.flushDirtyPersist();
+      this.saveGlobalModelPrefs();
+      this.emit("config_updated", this.getSafeConfig());
+      return;
+    }
+
+    const prev = this.globalConfig.fallbackVision || {
+      provider: "",
+      modelId: "",
+      baseUrl: "",
+      mode: "builtin" as const,
+    };
+    const nextCfg: ProviderConfig = {
+      ...prev,
+      ...patch,
+      provider: String(patch.provider ?? prev.provider ?? "").trim(),
+      modelId: String(patch.modelId ?? prev.modelId ?? "").trim(),
+      ...(patch.baseUrl !== undefined ? { baseUrl: patch.baseUrl.trim() } : {}),
+    };
+    if (patch.apiKey !== undefined && patch.apiKey.trim()) {
+      const cleanKey = patch.apiKey.trim();
+      nextCfg.apiKey = cleanKey;
+      if (nextCfg.provider) {
+        this.providerKeys.set(nextCfg.provider, cleanKey);
+        this.refreshBotsForProvider(nextCfg.provider);
+      }
+    }
+    if (!nextCfg.provider || !nextCfg.modelId) {
+      delete this.globalConfig.fallbackVision;
+    } else {
+      this.globalConfig.fallbackVision = nextCfg;
+      this.ensureProviderProfileExists(nextCfg);
+    }
+    this.dirtyMeta = true;
+    this.flushDirtyPersist();
+    this.saveGlobalModelPrefs();
+    this.emit("config_updated", this.getSafeConfig());
+  }
+
+  public resolveFallbackVisionForBot(bot: BotRuntimeState): {
+    config: ProviderConfig;
+    apiKey: string;
+  } | null {
+    const fb = this.globalConfig.fallbackVision;
+    if (!fb || !fb.provider?.trim() || !fb.modelId?.trim()) return null;
+    // Skip if fallback is identical to the bot's already-blocked primary model
+    if (
+      fb.provider.trim().toLowerCase() === bot.providerConfig.provider.trim().toLowerCase() &&
+      fb.modelId.trim().toLowerCase() === bot.providerConfig.modelId.trim().toLowerCase()
+    ) {
+      return null;
+    }
+    const provInfo = this.resolveProviderKeyInfo(fb.provider);
+    const key = fb.apiKey?.trim() || provInfo.apiKey;
+    if (!key) return null;
+    return { config: fb, apiKey: key };
   }
 
   public upsertProviderProfile(input: {
@@ -3553,6 +3668,10 @@ export class CinemaHarnessRuntime {
     return {
       high: mask(this.globalConfig.high),
       fast: mask(this.globalConfig.fast),
+      fallbackVision:
+        this.globalConfig.fallbackVision?.provider && this.globalConfig.fallbackVision?.modelId
+          ? mask(this.globalConfig.fallbackVision)
+          : null,
       providers: Array.from(this.providerProfiles.values()).map((p) =>
         this.formatSafeProviderProfile(p),
       ),
@@ -3926,6 +4045,17 @@ export class CinemaHarnessRuntime {
           targetBot.liveActivity = taskText.slice(0, 100);
           this.pushEvent(targetBot, { kind: "user", title: `总控派活 (${dispatchId} · 第 ${attempts} 轮)`, body: currentPrompt });
           runRes = await this.subBotExecutor(targetBot.role.id, currentPrompt);
+          if (!runRes.ok && isContentFilterError(runRes.error || "")) {
+            const fb = this.resolveFallbackVisionForBot(targetBot);
+            if (fb && this.fallbackVisionExecutor) {
+              this.pushEvent(targetBot, {
+                kind: "system",
+                title: `451 内容风控自动切换备选视觉模型 -> ${fb.config.provider}/${fb.config.modelId}`,
+                body: `主模型命中内容风控（${String(runRes.error || "").slice(0, 160)}），已隔离主上下文并自动使用备选视觉模型重跑本轮审片/看图任务。`,
+              });
+              runRes = await this.fallbackVisionExecutor(targetBot.role.id, currentPrompt, fb.config);
+            }
+          }
           if (runRes.output) {
             this.pushEvent(targetBot, { kind: "assistant", title: targetBot.role.name, body: runRes.output });
           }
@@ -4704,11 +4834,12 @@ export class CinemaHarnessRuntime {
     ];
   }
 
-  private ensurePiAgent(bot: BotRuntimeState): Agent {
-    if (bot.agent) return bot.agent;
+  private ensurePiAgent(bot: BotRuntimeState, providerOverride?: ProviderConfig): Agent {
+    if (!providerOverride && bot.agent) return bot.agent;
 
     const branch = bot.branches.get(bot.activeBranchId)!;
-    const model = buildPiModel(bot.providerConfig);
+    const effectiveProviderCfg = providerOverride || bot.providerConfig;
+    const model = buildPiModel(effectiveProviderCfg);
     const basePrompt = loadRoleSkillPrompt(bot.role, this.projectRoot, this.packId);
     const systemPrompt = bot.extraSystemPrompt.trim()
       ? `${basePrompt}\n\n## ADDITIONAL OPERATOR INSTRUCTIONS (PER-BOT OVERRIDE)\n${bot.extraSystemPrompt.trim()}`
@@ -4724,7 +4855,7 @@ export class CinemaHarnessRuntime {
       },
       transformContext: async (msgs) => compactMessagesForLlm(msgs),
       streamFn: async (m, ctx, opts) => {
-        const providerId = String(m.provider || bot.providerConfig.provider || "").trim();
+        const providerId = String(m.provider || effectiveProviderCfg.provider || "").trim();
         return createRetryingStream(
           async () => {
             const limit = this.getProviderConcurrencyLimit(providerId);
@@ -4767,7 +4898,10 @@ export class CinemaHarnessRuntime {
           },
         );
       },
-      getApiKey: (provider) => this.resolveBotKeyInfo(bot, provider).apiKey,
+      getApiKey: (provider) =>
+        providerOverride?.apiKey?.trim() ||
+        (providerOverride ? this.resolveProviderKeyInfo(provider || providerOverride.provider).apiKey : undefined) ||
+        this.resolveBotKeyInfo(bot, provider).apiKey,
       toolExecution: "sequential",
       beforeToolCall: async ({ toolCall, args }) => {
         const a = (args || {}) as Record<string, any>;
@@ -5001,26 +5135,35 @@ export class CinemaHarnessRuntime {
     bot: BotRuntimeState,
     text: string,
     userTitle = "你",
+    providerOverride?: ProviderConfig,
   ): Promise<{ ok: boolean; text: string; error?: string }> {
-    if (bot.status === "working") {
+    if (!providerOverride && bot.status === "working") {
       return { ok: false, text: "", error: `${bot.role.id} 正在执行中，请稍候。` };
     }
-    this.pushEvent(bot, { kind: "user", title: userTitle, body: text });
+    if (!providerOverride) {
+      this.pushEvent(bot, { kind: "user", title: userTitle, body: text });
+    }
 
-    const keyInfo = this.resolveBotKeyInfo(bot);
+    const keyInfo = providerOverride
+      ? {
+          apiKey: providerOverride.apiKey?.trim() || this.resolveProviderKeyInfo(providerOverride.provider).apiKey,
+          envVars: this.resolveProviderKeyInfo(providerOverride.provider).envVars,
+        }
+      : this.resolveBotKeyInfo(bot);
     if (!keyInfo.apiKey) {
       bot.status = "needs_input";
+      const effProv = providerOverride || bot.providerConfig;
       const envHint = keyInfo.envVars.length ? `或配置环境变量 ${keyInfo.envVars.join(" / ")}` : "";
       const msg =
-        `「${bot.role.name}」当前接入「${bot.providerConfig.provider}/${bot.providerConfig.modelId}」尚未配置 API Key。` +
+        `「${bot.role.name}」当前接入「${effProv.provider}/${effProv.modelId}」尚未配置 API Key。` +
         `请点右上角「设置」或该角色「配置」填入密钥（支持按提供商共享或为该 Subagent 单独配置，仅存内存/系统钥匙串不落明文盘）${envHint}。`;
       this.pushEvent(bot, { kind: "system", title: "需要配置 API Key 才能发起在线对话", body: msg });
       this.emit("roster_updated", this.getRosterSummary());
       return { ok: false, text: "", error: msg };
     }
 
-    const agent = this.ensurePiAgent(bot);
-    if (agent.state.isStreaming) {
+    const agent = this.ensurePiAgent(bot, providerOverride);
+    if (!providerOverride && agent.state.isStreaming) {
       await Promise.race([
         agent.waitForIdle(),
         new Promise<void>((r) => setTimeout(r, 2500)),
@@ -5033,7 +5176,7 @@ export class CinemaHarnessRuntime {
         agent.abort();
       }
     }
-    const activeAgent = this.ensurePiAgent(bot);
+    const activeAgent = providerOverride ? agent : this.ensurePiAgent(bot);
     const startMsgIndex = activeAgent.state.messages.length;
     bot.status = "working";
     bot.emptyTurnRecoveries = 0;
@@ -5042,7 +5185,9 @@ export class CinemaHarnessRuntime {
     bot.currentRunGuardrailBlocks = 0;
     bot.workingStartedAt = Date.now();
     bot.liveToolName = null;
-    bot.liveActivity = "正在思考与规划任务...";
+    bot.liveActivity = providerOverride
+      ? `备选视觉模型 (${providerOverride.provider}/${providerOverride.modelId}) 重试中...`
+      : "正在思考与规划任务...";
     bot.lastError = null;
     this.emit("roster_updated", this.getRosterSummary());
     this.emit("state_dirty", { source: "bot_started", botId: bot.role.id });
@@ -5072,17 +5217,46 @@ export class CinemaHarnessRuntime {
           }
           bot.agent = null;
           bot.pendingAgentRebuild = false;
-          const imgHint = outcome.readImagePaths.length
-            ? `本轮读取的图片：${outcome.readImagePaths.join("、")}。`
-            : "";
-          finalErr =
-            `[上游模型内容风控拦截 451] ${baseErr}。${imgHint}` +
-            `Harness 已自动回滚并卸载中毒图片上下文以防后续连环 451；请避开触发风控的实拍参考图，或为「${bot.role.name}」切换其他视觉模型后重试。`;
-          this.pushEvent(bot, {
-            kind: "system",
-            title: "已自动隔离 451 风控中毒上下文",
-            body: finalErr,
-          });
+
+          // Automatically fail over to configured 451 Fallback Vision Model once!
+          if (!providerOverride) {
+            const fb = this.resolveFallbackVisionForBot(bot);
+            if (fb) {
+              const imgHint = outcome.readImagePaths.length
+                ? `（触发风控的图片：${outcome.readImagePaths.join("、")}）`
+                : "";
+              this.pushEvent(bot, {
+                kind: "system",
+                title: `451 风控自动切换备选视觉模型 -> ${fb.config.provider}/${fb.config.modelId}`,
+                body: `主模型 ${bot.providerConfig.provider}/${bot.providerConfig.modelId} 命中内容风控${imgHint}，已隔离主上下文并自动使用备选视觉模型重跑本轮任务（确保可正常打开实拍参考照）。`,
+              });
+              bot.status = "idle";
+              const fbRes = await this.runSubBotTurn(bot, text, userTitle, fb.config);
+              if (fbRes.ok) {
+                // Keep primary model clean for subsequent turns by unloading image base64 & resetting agent
+                const curBr = bot.branches.get(bot.activeBranchId);
+                if (curBr) {
+                  curBr.messages = stripImagePayloads(curBr.messages);
+                  this.dirtyMessageBots.add(bot.role.id);
+                }
+                bot.agent = null;
+                return fbRes;
+              }
+              finalErr = `[主模型 451 + 备选视觉模型 ${fb.config.provider}/${fb.config.modelId} 失败] ${fbRes.error || baseErr}`;
+            } else {
+              const imgHint = outcome.readImagePaths.length
+                ? `本轮读取的图片：${outcome.readImagePaths.join("、")}。`
+                : "";
+              finalErr =
+                `[上游模型内容风控拦截 451] ${baseErr}。${imgHint}` +
+                `Harness 已自动回滚并卸载中毒图片上下文以防后续连环 451；建议在「设置 -> 初始默认值」配置「451 备选视觉模型」，或为「${bot.role.name}」切换其他视觉模型后重试。`;
+              this.pushEvent(bot, {
+                kind: "system",
+                title: "已自动隔离 451 风控中毒上下文",
+                body: finalErr,
+              });
+            }
+          }
         }
 
         if (curStatus !== "blocked") {
@@ -5090,6 +5264,16 @@ export class CinemaHarnessRuntime {
         }
         bot.lastError = finalErr;
         return { ok: false, text: output, error: finalErr };
+      }
+
+      if (providerOverride) {
+        // After a successful one-shot fallback turn, clear temporary agent so next turn resumes primary model cleanly
+        const curBr = bot.branches.get(bot.activeBranchId);
+        if (curBr) {
+          curBr.messages = stripImagePayloads(activeAgent.state.messages);
+          this.dirtyMessageBots.add(bot.role.id);
+        }
+        bot.agent = null;
       }
 
       return { ok: true, text: output };
