@@ -13,8 +13,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.1-d89b60?style=flat-square" alt="Release v0.3.1" /></a>
-  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%E5%AE%89%E8%A3%85%E5%8C%85-2563eb?style=flat-square" alt="下载 Windows 安装包" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.2-d89b60?style=flat-square" alt="Release v0.3.2" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Windows%20%26%20macOS-2563eb?style=flat-square" alt="下载 Windows 与 macOS 安装包" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-55524e?style=flat-square" alt="MIT License" /></a>
@@ -122,15 +122,15 @@ headless-cinema-studio/
 
 ## 快速上手
 
-### 方式一：直接下载桌面安装包（Windows 推荐，开箱即用）
+### 方式一：直接下载桌面安装包（Windows & macOS 推荐，开箱即用）
 
 前往 **[GitHub Releases](https://github.com/Zgh332358/headless-cinema-studio/releases/latest)** 直接下载最新独立安装包：
 
 | 安装包 | 适用平台 | 说明 |
 | --- | --- | --- |
-| **`Headless.Cinema.Studio_*_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 24 MB），支持单用户免管理员或全机安装 |
-| **`Headless.Cinema.Studio_*_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 35 MB） |
-| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon，Beta) | 通过 GitHub Actions 自动构建的独立 `.dmg`，自动识别 `Blender.app`、Homebrew FFmpeg 与 Apple Silicon Metal GPU |
+| **`Headless.Cinema.Studio_0.3.2_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 24 MB），支持单用户免管理员或全机安装 |
+| **`Headless.Cinema.Studio_0.3.2_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 35 MB） |
+| **`Headless.Cinema.Studio_0.3.2_aarch64.dmg`** | macOS 12+ (Apple Silicon) | 自包含独立 `.dmg`（约 38 MB，`macos-15` 自动构建并通过挂载与 3D 管线实测），自动识别 `Blender.app`、Homebrew FFmpeg 与 Metal GPU |
 | **`SHA256SUMS.txt`** | 全部 | 安装包 SHA-256 完整性校验清单 |
 
 - **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host`** 引擎、内置 `blender-pov` 22 人剧组模板，以及离线 **3,285 项 NVIDIA SimReady 3D 道具检索目录**（`CC-BY-4.0`，按需下载并跨项目离线缓存 `.blend`）。
@@ -157,7 +157,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # 编译 packages/harness/dist 与 web/ 前端
-npm run test:harness # 运行 25 组单元测试与集成测试
+npm run test:harness # 运行 26 组单元测试与集成测试
 npm run typecheck    # 全仓 TypeScript 类型检查（harness + server + React UI）
 
 # 启动 hc-host 本地守护服务（http://127.0.0.1:3777）

@@ -13,8 +13,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.1-d89b60?style=flat-square" alt="Release v0.3.1" /></a>
-  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20Installer-2563eb?style=flat-square" alt="Download Windows Installer" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/release-v0.3.2-d89b60?style=flat-square" alt="Release v0.3.2" /></a>
+  <a href="https://github.com/Zgh332358/headless-cinema-studio/releases/latest"><img src="https://img.shields.io/badge/Download-Windows%20%26%20macOS-2563eb?style=flat-square" alt="Download Windows & macOS Installers" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22-63b97f?style=flat-square" alt="Node.js >= 22" />
   <img src="https://img.shields.io/badge/Desktop-Tauri%20v2-2a2725?style=flat-square" alt="Tauri v2" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-55524e?style=flat-square" alt="MIT License" /></a>
@@ -122,15 +122,15 @@ headless-cinema-studio/
 
 ## Quick Start
 
-### Option A: Desktop Installer (Recommended for Windows)
+### Option A: Desktop Installers (Recommended for Windows & macOS)
 
 Download the latest self-contained desktop installer from **[GitHub Releases](https://github.com/Zgh332358/headless-cinema-studio/releases/latest)**:
 
 | Package | Platform | Notes |
 | --- | --- | --- |
-| **`Headless.Cinema.Studio_*_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~24 MB), supports current-user or all-users install |
-| **`Headless.Cinema.Studio_*_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~35 MB) |
-| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon, Beta) | Self-contained `.dmg` built via GitHub Actions (`macos-15`), auto-detects Blender.app, Homebrew FFmpeg & Metal GPU |
+| **`Headless.Cinema.Studio_0.3.2_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~24 MB), supports current-user or all-users install |
+| **`Headless.Cinema.Studio_0.3.2_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~35 MB) |
+| **`Headless.Cinema.Studio_0.3.2_aarch64.dmg`** | macOS 12+ (Apple Silicon) | Self-contained `.dmg` (~38 MB, built & smoke-tested on `macos-15`), auto-detects `Blender.app`, Homebrew FFmpeg & Metal GPU |
 | **`SHA256SUMS.txt`** | All | SHA-256 checksums for verifying downloaded installers |
 
 - **Zero Node.js setup required**: The standalone installer bundles the Tauri v2 desktop app (system tray + OS Keychain), a SHA-256-verified **Node.js v22.14.0** runtime, the self-contained **`hc-host`** engine (all JS dependencies bundled), the built-in `blender-pov` 22-agent domain pack, and the offline **3,285-prop NVIDIA SimReady** search catalog (`CC-BY-4.0`, on-demand download + cross-project `.blend` cache).
@@ -157,7 +157,7 @@ cd headless-cinema-studio
 
 npm install
 npm run build        # Build packages/harness/dist and web/ UI
-npm run test:harness # Run 25 unit & integration test suites
+npm run test:harness # Run 26 unit & integration test suites
 npm run typecheck    # Typecheck harness, server, and React UI
 
 # Start hc-host loopback server (http://127.0.0.1:3777)

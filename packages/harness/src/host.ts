@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { HostRecord, UserPrefs } from "./types.js";
 
-export const HARNESS_VERSION = "0.3.1";
+export const HARNESS_VERSION = "0.3.2";
 export const EXIT_CODE_EXISTING_HOST = 3;
 
 /**

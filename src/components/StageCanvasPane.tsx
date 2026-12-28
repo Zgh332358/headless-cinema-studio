@@ -290,7 +290,7 @@ function EmptyProjectLaunchpad({
             <h2 className="font-mono-code text-[18px] font-semibold tracking-tight text-[#eceae6]">
               headless-cinema
             </h2>
-            <span className="font-mono-code text-[11px] text-[#d89b60]">v0.3.1</span>
+            <span className="font-mono-code text-[11px] text-[#d89b60]">v0.3.2</span>
           </div>
           <p className="text-[12.5px] leading-relaxed text-[#8a867f]">
             {L(

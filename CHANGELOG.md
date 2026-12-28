@@ -5,6 +5,19 @@ All notable changes to **Headless Cinema Studio** are documented in this file.
 
 ---
 
+## [0.3.2] — 2026-12-28
+
+### Added · 新增功能
+
+- **macOS Apple Silicon (`aarch64.dmg`) Full Support & Dual-OS CI Release / macOS Apple Silicon 完整支持与双平台自动发版** (`d616eff`..`29765af`)
+  - Added macOS auto-discovery for `/Applications/Blender*.app/Contents/MacOS/Blender` and Homebrew `/opt/homebrew/bin/ffmpeg` (`tools/env.py`, `tools/doctor.py`) plus Finder-launch `PATH` injection (`apps/desktop/src-tauri/src/host.rs`) and macOS Dock `RunEvent::Reopen` window restore (`lib.rs`).
+  - Generated full high-DPI multi-platform desktop icon suite including 230 KB `icon.icns` and `128x128@2x.png` from `docs/images/logo.svg`, and configured `bundle.macOS.minimumSystemVersion = "12.0"` in `tauri.conf.json`.
+  - Added Apple Silicon unified-memory & Metal GPU resilience: `q.py` `vm_stat` available RAM parser, total-RAM scaled memory floor (prevents 8–16 GB MacBook deadlocks), POSIX `start_new_session` + `os.killpg` timeout cleanup, cross-platform `.slots/<kind><N>.pid` lock liveness (`project-state.ts`), `system_profiler SPDisplaysDataType` Metal GPU telemetry, Cycles `METAL` default with `Paravirtual` VM hang guard and `<=18 GB` Mac `use_persistent_data=False` / `chunk=16` defaults (`core/settings.py`, `render/batch.py`), plus POSIX agent prompt injection (`roles.ts`).
+  - Added `.github/workflows/release.yml` building and verifying **Windows x64 (`.exe` + `.msi`)** and **macOS Apple Silicon (`.dmg`)** in parallel (with mounted `hdiutil` `.dmg` runtime smoke test, real `macos-15` Blender 5.3 + OpenEXR + FFmpeg 3D pipeline E2E, optional Apple signing/notarization env hooks, and merged `SHA256SUMS.txt`).
+  - Added regression test suite `packages/harness/test/macos-compat.test.mjs` (**26/26 passing**).
+
+---
+
 ## [0.3.1] — 2026-12-27
 
 ### Added · 新增功能

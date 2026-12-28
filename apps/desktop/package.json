@@ -1,6 +1,6 @@
 {
   "name": "@headless-cinema/desktop",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "scripts": {
     "check": "cargo check --manifest-path src-tauri/Cargo.toml",
