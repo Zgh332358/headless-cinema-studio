@@ -93,16 +93,27 @@ jobs:
           [ -z "$APPLE_ID" ] && unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           ../../node_modules/.bin/tauri build --bundles dmg --config src-tauri/tauri.release.conf.json
 
-      - name: Smoke-test bundled macOS .app runtime (Node 22 + hc-host + Metal telemetry + SimReady)
+      - name: Smoke-test mounted macOS .dmg payload (Node 22 + hc-host + Metal telemetry + SimReady)
         if: matrix.node_platform == 'darwin'
         run: |
-          APP_RES="apps/desktop/src-tauri/target/release/bundle/macos/Headless Cinema Studio.app/Contents/Resources"
+          DMG_PATH="$(ls apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)"
+          test -f "$DMG_PATH"
+          MNT_DIR="/tmp/hc-dmg-mnt"
+          TMP_ROOT="$(mktemp -d /tmp/hc-mac-smoke.XXXXXX)"
+          cleanup() {
+            hdiutil detach "$MNT_DIR" -force >/dev/null 2>&1 || true
+            rm -rf "$MNT_DIR" "$TMP_ROOT"
+          }
+          trap cleanup EXIT
+
+          mkdir -p "$MNT_DIR"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT_DIR" "$DMG_PATH"
+          APP_RES="$MNT_DIR/Headless Cinema Studio.app/Contents/Resources"
           test -x "$APP_RES/node/node"
           test -f "$APP_RES/harness/dist/cli.js"
           test -f "$APP_RES/packs/blender-pov/catalogs/simready_catalog.json"
           "$APP_RES/node/node" -v
 
-          TMP_ROOT="$(mktemp -d /tmp/hc-mac-smoke.XXXXXX)"
           export HC_HOME_DIR="$TMP_ROOT/home"
           export HC_RESOURCES_DIR="$APP_RES"
           mkdir -p "$HC_HOME_DIR"
@@ -135,7 +146,6 @@ jobs:
             })();
           "
           wait "$DAEMON_PID" || true
-          rm -rf "$TMP_ROOT"
 
       - name: Collect installers & SHA-256 checksums (Windows)
         if: matrix.node_platform == 'win32'
@@ -170,39 +180,19 @@ jobs:
           path: dist-release/*
           if-no-files-found: error
 
-  macos-pipeline-e2e:
-    name: Real Apple Silicon 3D Pipeline E2E (macos-15)
-    if: github.event_name == 'push' || inputs.run_macos_blender_e2e != false
-    runs-on: macos-15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "npm"
-
-      - name: Install Blender.app & FFmpeg via Homebrew
+      - name: Real Apple Silicon 3D Pipeline E2E (Blender + FFmpeg + OpenEXR + Python venv)
+        if: matrix.node_platform == 'darwin' && (github.event_name == 'push' || inputs.run_macos_blender_e2e != false)
         run: |
           brew install --cask blender
           brew install ffmpeg
-          ls -la /Applications/Blender.app/Contents/MacOS/Blender
-          which ffmpeg
-
-      - name: Build harness & init test film project with real Python venv
-        run: |
-          npm ci
-          npm run build:harness
-          node packages/harness/dist/cli.js init /tmp/hc-mac-film --frames 24 --fps 24 --venv
-          /tmp/hc-mac-film/venv/bin/python /tmp/hc-mac-film/tools/doctor.py
-
-      - name: Verify q.py + Blender Cycles EXR render + post/still.py + post/encode.py on macOS
-        run: |
           SMOKE_PY="$PWD/scripts/ci-blender-smoke.py"
-          cd /tmp/hc-mac-film
-          ./venv/bin/python tools/q.py gpu -- blender -b -Y --factory-startup --python "$SMOKE_PY" -- /tmp/hc-mac-film
+          FILM_DIR="/tmp/hc-mac-film-e2e"
+          rm -rf "$FILM_DIR"
+          node packages/harness/dist/cli.js init "$FILM_DIR" --frames 24 --fps 24 --venv
+          "$FILM_DIR/venv/bin/python" "$FILM_DIR/tools/doctor.py"
+
+          cd "$FILM_DIR"
+          ./venv/bin/python tools/q.py gpu -- blender -b -Y --factory-startup --python "$SMOKE_PY" -- "$FILM_DIR"
           ls -lh render/test_frames/f0001.exr render/test_frames/f0002.exr
 
           mkdir -p render/developed
