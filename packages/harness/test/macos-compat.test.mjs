@@ -109,8 +109,11 @@ test("macOS compatibility: Apple Metal GPU parser, POSIX .slots/*.pid liveness, 
   }
 
   const batchPy = path.join(repoRoot, "resources", "packs", "blender-pov", "template", "render", "batch.py");
+  const doctorPy = path.join(repoRoot, "resources", "packs", "blender-pov", "template", "tools", "doctor.py");
   assert.match(fs.readFileSync(batchPy, "utf-8"), /default_chunk = 16/);
   assert.match(settingsSrc, /_macos_total_ram_gb/);
+  assert.match(settingsSrc, /paravirtual/);
+  assert.match(fs.readFileSync(doctorPy, "utf-8"), /SPDisplaysDataType/);
   assert.ok(fs.existsSync(path.join(repoRoot, "scripts", "ci-blender-smoke.py")));
 
   // 5. Verify macOS Tauri assets & GitHub Actions workflow exist and are properly wired

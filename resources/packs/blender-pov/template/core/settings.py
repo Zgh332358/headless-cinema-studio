@@ -65,10 +65,15 @@ def gpu(sc) -> None:
         try:
             prefs.compute_device_type = backend
             prefs.refresh_devices()
-            devs = [d for d in prefs.devices if d.type == backend]
+            devs = [
+                d
+                for d in prefs.devices
+                if d.type == backend and (backend != "METAL" or "paravirtual" not in d.name.lower())
+            ]
             if devs:
+                allowed = {d.name for d in devs}
                 for d in prefs.devices:
-                    d.use = d.type == backend
+                    d.use = d.type == backend and d.name in allowed
                 enabled = [d.name for d in devs]
                 chosen = backend
                 break

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -17,6 +18,12 @@ import env as E  # noqa: E402
 
 
 def _ram_gb() -> tuple[float, float, float]:
+    if sys.platform == "darwin":
+        try:
+            tot = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()) / 2**30
+            return tot, tot * 0.5, tot
+        except Exception:
+            return 0.0, 0.0, 0.0
     if sys.platform != "win32":
         return 0.0, 0.0, 0.0
     from ctypes import wintypes as w
@@ -34,6 +41,19 @@ def _ram_gb() -> tuple[float, float, float]:
 
 
 def _gpu_info() -> str | None:
+    if sys.platform == "darwin":
+        try:
+            raw_sp = subprocess.check_output(["system_profiler", "SPDisplaysDataType", "-json"], text=True, timeout=6)
+            sp = json.loads(raw_sp)
+            displays = sp.get("SPDisplaysDataType") or []
+            primary = next((d for d in displays if d.get("spdisplays_mtlgpufamilysupport")), displays[0] if displays else {})
+            gpu_name = str(primary.get("sppci_model") or primary.get("_name") or "Apple Silicon GPU").strip()
+            metal_ver = str(primary.get("spdisplays_mtlgpufamilysupport") or "").strip()
+            if "paravirtual" in gpu_name.lower():
+                return f"{gpu_name} (VM — Cycles CPU fallback)"
+            return f"{gpu_name} (Metal{': ' + metal_ver if metal_ver else ''})"
+        except Exception:
+            return None
     if not shutil.which("nvidia-smi"):
         return None
     try:

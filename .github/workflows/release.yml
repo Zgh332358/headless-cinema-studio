@@ -88,6 +88,9 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          [ -z "$APPLE_CERTIFICATE" ] && unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+          [ -z "$APPLE_SIGNING_IDENTITY" ] && unset APPLE_SIGNING_IDENTITY
+          [ -z "$APPLE_ID" ] && unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           ../../node_modules/.bin/tauri build --bundles dmg --config src-tauri/tauri.release.conf.json
 
       - name: Smoke-test bundled macOS .app runtime (Node 22 + hc-host + Metal telemetry + SimReady)
