@@ -130,7 +130,7 @@ Download the latest self-contained desktop installer from **[GitHub Releases](ht
 | --- | --- | --- |
 | **`Headless.Cinema.Studio_*_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~24 MB), supports current-user or all-users install |
 | **`Headless.Cinema.Studio_*_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~35 MB) |
-| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon, Beta) | Self-contained `.dmg` built via GitHub Actions (`macos-14`), auto-detects Blender.app, Homebrew FFmpeg & Metal GPU |
+| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon, Beta) | Self-contained `.dmg` built via GitHub Actions (`macos-15`), auto-detects Blender.app, Homebrew FFmpeg & Metal GPU |
 | **`SHA256SUMS.txt`** | All | SHA-256 checksums for verifying downloaded installers |
 
 - **Zero Node.js setup required**: The standalone installer bundles the Tauri v2 desktop app (system tray + OS Keychain), a SHA-256-verified **Node.js v22.14.0** runtime, the self-contained **`hc-host`** engine (all JS dependencies bundled), the built-in `blender-pov` 22-agent domain pack, and the offline **3,285-prop NVIDIA SimReady** search catalog (`CC-BY-4.0`, on-demand download + cross-project `.blend` cache).

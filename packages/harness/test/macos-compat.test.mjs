@@ -93,14 +93,14 @@ test("macOS compatibility: Apple Metal GPU parser, POSIX .slots/*.pid liveness, 
           `sample = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\\n" ` +
           `+ "Pages free: 65536.\\nPages inactive: 262144.\\nPages speculative: 65536.\\nPages purgeable: 131072.\\n"; ` +
           `gb = q._parse_darwin_vm_stat(sample); assert abs(gb - 8.0) < 0.01, gb; ` +
-          `r16, c16 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=16.0); assert r16 == 4.0 and abs(c16 - 5.6) < 0.01, (r16, c16); ` +
-          `r8, c8 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=8.0); assert r8 == 2.0 and c8 == 4.0, (r8, c8); ` +
-          `r64, c64 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=64.0); assert r64 == 12.0 and c64 == 20.0, (r64, c64); ` +
+          `r16, c16 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=16.0); assert abs(r16 - 3.2) < 0.01 and abs(c16 - 4.8) < 0.01, (r16, c16); ` +
+          `r8, c8 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=8.0); assert abs(r8 - 1.6) < 0.01 and abs(c8 - 2.4) < 0.01, (r8, c8); ` +
+          `r64, c64 = q._effective_mem_thresholds("gpu", {}, total_ram_gb=64.0); assert r64 == 12.0 and abs(c64 - 19.2) < 0.01, (r64, c64); ` +
           `print(f"OK:{gb:.2f}:{r16:.1f}:{r64:.1f}")`,
       ],
       { encoding: "utf-8" },
     );
-    assert.match(pyOut.trim(), /^OK:8\.00:4\.0:12\.0$/);
+    assert.match(pyOut.trim(), /^OK:8\.00:3\.2:12\.0$/);
   } catch (err) {
     // Only fail if Python ran and raised AssertionError; skip if host lacks Python
     if (String(err?.stderr || err?.message || "").includes("AssertionError")) {

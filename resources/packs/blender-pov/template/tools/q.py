@@ -138,8 +138,8 @@ def _effective_mem_thresholds(kind: str, hw: dict, total_ram_gb: float | None = 
     tot = total_ram_gb if total_ram_gb is not None else _total_mem_gb()
     if tot is None or tot <= 0:
         return cfg_ram, cfg_commit
-    ram_cap = max(2.0, round(tot * (0.25 if kind == "gpu" else 0.15), 2))
-    commit_cap = max(4.0, round(tot * (0.35 if kind == "gpu" else 0.25), 2))
+    ram_cap = max(1.0, round(tot * (0.20 if kind == "gpu" else 0.12), 2))
+    commit_cap = max(2.0, round(tot * (0.30 if kind == "gpu" else 0.20), 2))
     return min(cfg_ram, ram_cap), min(cfg_commit, commit_cap)
 
 

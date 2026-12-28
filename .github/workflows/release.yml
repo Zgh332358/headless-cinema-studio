@@ -11,7 +11,7 @@ on:
         required: false
         default: ""
       run_macos_blender_e2e:
-        description: "Run real Apple Silicon Blender + FFmpeg + OpenEXR + Python venv pipeline E2E test on macos-14"
+        description: "Run real Apple Silicon Blender + FFmpeg + OpenEXR + Python venv pipeline E2E test on macos-15"
         type: boolean
         required: false
         default: true
@@ -31,7 +31,7 @@ jobs:
             node_platform: win32
             node_arch: x64
           - label: macos-arm64
-            os: macos-14
+            os: macos-15
             node_platform: darwin
             node_arch: arm64
 
@@ -168,9 +168,9 @@ jobs:
           if-no-files-found: error
 
   macos-pipeline-e2e:
-    name: Real Apple Silicon 3D Pipeline E2E (macos-14)
+    name: Real Apple Silicon 3D Pipeline E2E (macos-15)
     if: github.event_name == 'push' || inputs.run_macos_blender_e2e != false
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
