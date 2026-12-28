@@ -35,8 +35,8 @@ import type {
   WorkflowGraphSnapshot,
 } from "./types";
 
-const DEFAULT_SIDEBAR_PX = 238;
-const DEFAULT_STAGE_PCT = 50;
+const DEFAULT_SIDEBAR_PX = 252;
+const DEFAULT_STAGE_PCT = 52;
 
 function loadNumPref(key: string, fallback: number): number {
   try {
@@ -285,7 +285,7 @@ export default function App() {
     const startX = e.clientX;
     const startW = sidebarWidth;
     const onMove = (mv: MouseEvent) => {
-      const next = Math.max(200, Math.min(320, startW + (mv.clientX - startX)));
+      const next = Math.max(216, Math.min(328, startW + (mv.clientX - startX)));
       setSidebarWidth(next);
       try {
         localStorage.setItem("hc.ui.sidebarPx", String(Math.round(next)));
@@ -305,12 +305,9 @@ export default function App() {
     e.preventDefault();
     const onMove = (mv: MouseEvent) => {
       const rect = bodyRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const usedLeft = sidebarVisible && !focusStage ? sidebarWidth : 0;
-      const rightSpace = rect.width - usedLeft;
-      if (rightSpace <= 420) return;
+      if (!rect || rect.width <= 420) return;
       const distFromRight = rect.right - mv.clientX;
-      const nextPct = Math.max(32, Math.min(72, (distFromRight / rightSpace) * 100));
+      const nextPct = Math.max(34, Math.min(72, (distFromRight / rect.width) * 100));
       setStagePct(nextPct);
       try {
         localStorage.setItem("hc.ui.stagePct", String(Math.round(nextPct)));
@@ -852,65 +849,70 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0d0c0c] text-[#eceae6]">
-      {/* Minimal 38px Linear / OpenCode Top Bar with Workspace Popover */}
-      <TopBar
-        project={project}
-        workflow={workflow}
-        recentProjects={recentProjects}
-        sidebarVisible={sidebarVisible}
-        focusStage={focusStage}
-        activeStageTab={activeStageTab}
-        pipelineJobs={pipelineJobs}
-        onToggleSidebar={() => {
-          if (focusStage) {
-            setFocusStage(false);
-            setSidebarVisible(true);
-          } else {
-            setSidebarVisible((s) => !s);
-          }
-        }}
-        onToggleFocusStage={() => setFocusStage((f) => !f)}
-        onSelectStageTab={setActiveStageTab}
-        onLoadProject={handleLoadProject}
-        onOpenNewProject={() => setNewProjectOpen(true)}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--hc-bg)] text-[var(--hc-text)]">
+      {/* Full-Height Video-Style Left Navigation Sidebar */}
+      {!focusStage && sidebarVisible && (
+        <>
+          <div style={{ width: sidebarWidth }} className="h-full shrink-0">
+            <BotRosterSidebar
+              roster={roster}
+              project={project}
+              workflow={workflow}
+              pipelineJobs={pipelineJobs}
+              activeBotId={activeBotId}
+              activeStageTab={activeStageTab}
+              onSelectBot={handleSelectBot}
+              onSelectStageTab={setActiveStageTab}
+              onConfigureBot={handleOpenBotConfig}
+              onDeleteBot={handleDeleteBot}
+              onOpenAddBuilder={() => setAddBuilderOpen(true)}
+              onSwitchPreset={handleSwitchPreset}
+              onCollapseSidebar={() => setSidebarVisible(false)}
+            />
+          </div>
 
-      {/* Flush 3-Pane Architectural Split Workspace (1px Hairlines, Zero Floating Boxes) */}
-      <div ref={bodyRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-        {!focusStage && sidebarVisible && (
-          <>
-            <div style={{ width: sidebarWidth }} className="h-full shrink-0">
-              <BotRosterSidebar
-                roster={roster}
-                activeBotId={activeBotId}
-                onSelectBot={handleSelectBot}
-                onConfigureBot={handleOpenBotConfig}
-                onDeleteBot={handleDeleteBot}
-                onOpenAddBuilder={() => setAddBuilderOpen(true)}
-                onSwitchPreset={handleSwitchPreset}
-              />
-            </div>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="拖拽调整侧栏宽度（双击复位）"
+            onMouseDown={startResizeSidebar}
+            onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_PX)}
+            className="group relative w-[1px] shrink-0 cursor-col-resize bg-[var(--hc-border)] transition-colors hover:bg-[var(--hc-accent)]"
+          >
+            <div className="absolute -left-1 -right-1 inset-y-0" />
+          </div>
+        </>
+      )}
 
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              title="拖拽调整侧栏宽度（双击复位）"
-              onMouseDown={startResizeSidebar}
-              onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_PX)}
-              className="group relative w-[1px] shrink-0 cursor-col-resize bg-[#232120] transition-colors hover:bg-[#d89b60]"
-            >
-              <div className="absolute -left-1 -right-1 inset-y-0" />
-            </div>
-          </>
-        )}
+      {/* Right Main Workspace Column (Aligned 52px Breadcrumb Bar + Split Panes + Status Footer) */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--hc-bg)]">
+        <TopBar
+          project={project}
+          workflow={workflow}
+          activeBot={activeBot}
+          recentProjects={recentProjects}
+          sidebarVisible={sidebarVisible}
+          focusStage={focusStage}
+          activeStageTab={activeStageTab}
+          onToggleSidebar={() => {
+            if (focusStage) {
+              setFocusStage(false);
+              setSidebarVisible(true);
+            } else {
+              setSidebarVisible((s) => !s);
+            }
+          }}
+          onToggleFocusStage={() => setFocusStage((f) => !f)}
+          onLoadProject={handleLoadProject}
+          onOpenNewProject={() => setNewProjectOpen(true)}
+          onOpenCommandPalette={() => setCommandOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
 
-        <div className="flex min-w-0 flex-1 overflow-hidden">
+        <div ref={bodyRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {!focusStage && (
             <>
-              <div style={{ width: `${100 - stagePct}%` }} className="h-full min-w-[340px]">
+              <div style={{ width: `${100 - stagePct}%` }} className="h-full min-w-[330px]">
                 <BotConsolePane
                   activeBot={activeBot}
                   catalog={catalog}
@@ -931,7 +933,7 @@ export default function App() {
                 title="拖拽调整画布宽度（双击复位）"
                 onMouseDown={startResizeStage}
                 onDoubleClick={() => setStagePct(DEFAULT_STAGE_PCT)}
-                className="group relative w-[1px] shrink-0 cursor-col-resize bg-[#232120] transition-colors hover:bg-[#d89b60]"
+                className="group relative w-[1px] shrink-0 cursor-col-resize bg-[var(--hc-border)] transition-colors hover:bg-[var(--hc-accent)]"
               >
                 <div className="absolute -left-1 -right-1 inset-y-0" />
               </div>
@@ -964,17 +966,16 @@ export default function App() {
             />
           </div>
         </div>
-      </div>
 
-      {/* Full-Width 26px Pi / OpenCode / tmux Status Footer */}
-      <StatusFooter
-        project={project}
-        roster={roster}
-        hostInfo={hostInfo}
-        hostOnline={hostOnline}
-        onGateAction={handleGateAction}
-        onReconnectHost={handleReconnectHost}
-      />
+        <StatusFooter
+          project={project}
+          roster={roster}
+          hostInfo={hostInfo}
+          hostOnline={hostOnline}
+          onGateAction={handleGateAction}
+          onReconnectHost={handleReconnectHost}
+        />
+      </div>
 
       <CommandPalette
         open={commandOpen}

@@ -41,7 +41,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
   const [creating, setCreating] = useState(false);
 
   const inputCls =
-    "w-full rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2.5 py-1.5 font-mono-code text-xs text-[#eceae6] placeholder:text-[#55524e] focus:border-[#4c4743] focus:outline-none";
+    "w-full rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none";
 
   const handleBrowse = async () => {
     const picked = await pickLocalDirectory("选择新项目空目录");
@@ -86,8 +86,8 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
       description="从自包含 resources/packs/blender-pov/template 一键生成全套脚本、契约与工作目录并自动切换。"
     >
       <div className="space-y-3.5">
-        <label className="block space-y-1 text-[11px] text-[#8a867f]">
-          <span className="font-medium text-[#eceae6]">新项目目录路径（必须为空目录或不存在的新路径）</span>
+        <label className="block space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+          <span className="font-medium text-[var(--hc-text)]">新项目目录路径（必须为空目录或不存在的新路径）</span>
           <div className="flex gap-1.5">
             <input
               value={targetDir}
@@ -106,8 +106,8 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
         </label>
 
         <div className="grid grid-cols-3 gap-2.5">
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">总帧数（frames）</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">总帧数（frames）</span>
             <input
               type="number"
               min="1"
@@ -116,8 +116,8 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
               className={inputCls}
             />
           </label>
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">帧率（FPS）</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">帧率（FPS）</span>
             <input
               type="number"
               min="1"
@@ -126,15 +126,15 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
               className={inputCls}
             />
           </label>
-          <div className="flex flex-col justify-end rounded-[4px] border border-[#242221] bg-[#100f0f] px-2.5 py-1.5">
-            <span className="font-mono-code text-[10px] text-[#66635e]">DURATION</span>
-            <span className="font-mono-code text-xs font-medium text-[#77c991]">{durationSec}s</span>
+          <div className="flex flex-col justify-end rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-2.5 py-1.5">
+            <span className="font-mono-code text-[10px] text-[var(--hc-text-3)]">Duration</span>
+            <span className="font-mono-code text-xs font-semibold text-[var(--hc-ok-text)]">{durationSec}s</span>
           </div>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="text-[11px] font-medium text-[#eceae6]">场景分区列表（逗号分隔）</span>
+            <span className="text-[11.5px] font-medium text-[var(--hc-text)]">场景分区列表（逗号分隔）</span>
             <div className="flex flex-wrap gap-1">
               {AREA_PRESETS.map((p) => (
                 <Button key={p.label} size="xs" onClick={() => setAreasText(p.areas)}>
@@ -152,12 +152,12 @@ export function NewProjectDialog({ open, onOpenChange, onCreate }: NewProjectDia
           />
         </div>
 
-        <label className="flex items-center gap-2 rounded-[5px] border border-[#242221] bg-[#100f0f] px-3 py-2 text-xs text-[#c7c3bc] cursor-pointer">
+        <label className="flex items-center gap-2 rounded-[9px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-3 py-2 text-xs text-[var(--hc-text-2)] cursor-pointer">
           <input
             type="checkbox"
             checked={initVenv}
             onChange={(e) => setInitVenv(e.target.checked)}
-            className="h-3.5 w-3.5 accent-[#d89b60]"
+            className="h-3.5 w-3.5 accent-[var(--hc-accent)]"
           />
           <span>同时初始化 Python 虚拟环境并安装依赖（优先使用 uv，无 uv 自动回退 python -m venv）</span>
         </label>

@@ -29,7 +29,7 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
   const [saving, setSaving] = useState(false);
 
   const inputCls =
-    "w-full rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2.5 py-1.5 font-mono-code text-xs text-[#eceae6] placeholder:text-[#55524e] focus:border-[#4c4743] focus:outline-none";
+    "w-full rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none";
 
   const handleSubmit = async () => {
     const areas = areasText
@@ -64,8 +64,8 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
     >
       <div className="space-y-3.5">
         <div className="grid grid-cols-2 gap-2.5">
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">Bot ID（唯一标识）</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">Bot ID（唯一标识）</span>
             <input
               value={id}
               onChange={(e) => setId(e.target.value.toUpperCase())}
@@ -74,8 +74,8 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
               className={inputCls}
             />
           </label>
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">显示名称</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">显示名称</span>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -86,8 +86,8 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">负责场景区域（逗号分隔）</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">负责场景区域（逗号分隔）</span>
             <input
               value={areasText}
               onChange={(e) => setAreasText(e.target.value)}
@@ -96,8 +96,8 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
               className={inputCls}
             />
           </label>
-          <label className="space-y-1 text-[11px] text-[#8a867f]">
-            <span className="font-medium text-[#eceae6]">预算熔断上限（USD）</span>
+          <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+            <span className="font-medium text-[var(--hc-text)]">预算熔断上限（USD）</span>
             <input
               type="number"
               step="0.05"
@@ -109,18 +109,18 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
           </label>
         </div>
 
-        <div className="space-y-1 text-[11px] text-[#8a867f]">
-          <span className="font-medium text-[#eceae6]">标记色</span>
+        <div className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+          <span className="font-medium text-[var(--hc-text)]">标记色</span>
           <div className="flex items-center gap-2 pt-0.5">
             {ACCENTS.map((c) => (
               <button
                 key={c}
                 type="button"
                 onClick={() => setAccent(c)}
-                className="h-5 w-5 rounded-[4px] border transition-transform cursor-pointer"
+                className="h-5 w-5 rounded-[6px] border-2 transition-transform cursor-pointer"
                 style={{
                   backgroundColor: c,
-                  borderColor: accent === c ? "#eceae6" : "transparent",
+                  borderColor: accent === c ? "var(--hc-text)" : "transparent",
                   transform: accent === c ? "scale(1.1)" : "scale(1)",
                 }}
                 aria-label={`选择颜色 ${c}`}
@@ -129,8 +129,8 @@ export function AddBuilderBotDialog({ open, onOpenChange, onAdd }: AddBuilderBot
           </div>
         </div>
 
-        <label className="block space-y-1 text-[11px] text-[#8a867f]">
-          <span className="font-medium text-[#eceae6]">职责简介（可选）</span>
+        <label className="block space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+          <span className="font-medium text-[var(--hc-text)]">职责简介（可选）</span>
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}

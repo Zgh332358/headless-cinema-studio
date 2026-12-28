@@ -47,7 +47,7 @@ const WAVE_META: { wave: number; code: string; label: string; subtitle: string; 
     code: "W1",
     label: "导演拆解与定标",
     subtitle: "分镜契约 · 坐标 · 光照与动态灰盒审批",
-    keyArtifacts: ["CONTRACT.md", "core/layout.py", "board/GREYBOX_APPROVED"],
+    keyArtifacts: ["script/SHOTLIST.md", "core/camera.json", "board/GREYBOX_APPROVED"],
   },
   {
     wave: 2,
@@ -216,10 +216,37 @@ export function checkWaveDependencies(
   return { satisfied: warnings.length === 0, warnings };
 }
 
-function hasAnyFileInDir(dirPath: string): boolean {
+function hasAnyFileInDir(dirPath: string, ext?: string): boolean {
   if (!fs.existsSync(dirPath)) return false;
   try {
-    return fs.readdirSync(dirPath).length > 0;
+    const entries = fs.readdirSync(dirPath);
+    if (!ext) return entries.length > 0;
+    const lowerExt = ext.toLowerCase();
+    return entries.some((f) => f.toLowerCase().endsWith(lowerExt));
+  } catch {
+    return false;
+  }
+}
+
+function hasNonEmptyFile(filePath: string): boolean {
+  if (!fs.existsSync(filePath)) return false;
+  try {
+    return fs.statSync(filePath).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function hasSubstantiveScoreboard(filePath: string): boolean {
+  if (!hasNonEmptyFile(filePath)) return false;
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const isStarterTemplate =
+      raw.includes("Pending v1 publish") && raw.includes("Baseline layout & framing check only");
+    if (!isStarterTemplate) return true;
+    const hasVerdict = /\b(APPROVE_FOR_FREEZE|BLOCK_FREEZE|NEEDS_REWORK|REJECTED)\b/i.test(raw);
+    const hasScoredRound = /\bround_[1-9]\b/i.test(raw);
+    return hasVerdict || hasScoredRound;
   } catch {
     return false;
   }
@@ -242,20 +269,43 @@ export function buildWorkflowGraph(
 
   const screenplayExists =
     hasRoot &&
-    (fs.existsSync(path.join(projectRoot, "script", "SCREENPLAY.md")) ||
-      fs.existsSync(path.join(projectRoot, "SCREENPLAY.md")));
+    (hasNonEmptyFile(path.join(projectRoot, "script", "SCREENPLAY.md")) ||
+      hasNonEmptyFile(path.join(projectRoot, "SCREENPLAY.md")));
+  const shotlistExists =
+    hasRoot && hasNonEmptyFile(path.join(projectRoot, "script", "SHOTLIST.md"));
+  const cameraJsonExists =
+    hasRoot && hasNonEmptyFile(path.join(projectRoot, "core", "camera.json"));
+  const greyboxApprovedExists =
+    Boolean(project?.phase.greyboxApproved) ||
+    (hasRoot && fs.existsSync(path.join(projectRoot, "board", "GREYBOX_APPROVED")));
+  const greyboxReadyExists =
+    cameraJsonExists ||
+    greyboxApprovedExists ||
+    Boolean(project?.render.greyboxPrevisRel) ||
+    (hasRoot && fs.existsSync(path.join(projectRoot, "stills", "greybox", "sheet.jpg")));
+  const anyPublishBlend =
+    Boolean(project?.checks.some((c) => c.blendExists)) ||
+    (hasRoot && hasAnyFileInDir(path.join(projectRoot, "publish"), ".blend"));
   const contractExists =
     hasRoot &&
     (fs.existsSync(path.join(projectRoot, "CONTRACT.md")) ||
-      fs.existsSync(path.join(projectRoot, "script", "SHOTLIST.md")) ||
+      shotlistExists ||
       fs.existsSync(path.join(projectRoot, "core", "layout.py")));
+  // Template projects ship boilerplate CONTRACT.md & core/layout.py on Day 0, so only mark
+  // DIRECTOR breakdown ready once genuine film breakdown / greybox / downstream work exists.
+  const directorBreakdownDone =
+    shotlistExists ||
+    greyboxReadyExists ||
+    (contractExists &&
+      (anyPublishBlend ||
+        dispatches.some((d) => d.parentBotId === "DIRECTOR" && d.botId !== "WRITER")));
   const asmStillsReady =
     hasRoot &&
     (hasAnyFileInDir(path.join(projectRoot, "stills", "ASM")) ||
       hasAnyFileInDir(path.join(projectRoot, "stills", "greybox")));
   const criticReady =
     hasRoot &&
-    fs.existsSync(path.join(projectRoot, "review", "SCOREBOARD.md"));
+    hasSubstantiveScoreboard(path.join(projectRoot, "review", "SCOREBOARD.md"));
 
   // Map latest dispatch per target bot
   const latestDispatchByBot = new Map<string, DispatchRecord>();
@@ -282,14 +332,43 @@ export function buildWorkflowGraph(
         const anyMissing = reps.some((r) => r.status === "MISSING");
         const anyWarn = reps.some((r) => r.status === "WARN");
         gateStatus = anyFail ? "FAIL" : anyMissing ? "MISSING" : anyWarn ? "WARN" : "PASS";
-        gateHint = reps.map((r) => `${r.area}:${r.status}`).join(" ");
+        if (anyFail) {
+          gateHint = reps.filter((r) => r.status === "FAIL").map((r) => `${r.area} FAIL`).join(" · ");
+        } else if (anyMissing) {
+          gateHint = `待构建 ${b.role.areas.join(" / ")}`;
+        } else if (anyWarn) {
+          gateHint = reps.map((r) => `${r.area}:${r.status}`).join(" ");
+        } else {
+          gateHint = `门禁通过 · ${b.role.areas.join(" / ")}`;
+        }
+      } else if (b.role.requiredGate === "critic_verdict") {
+        if (!criticReady) {
+          gateStatus = "MISSING";
+          gateHint = "待首轮审片打分";
+        } else {
+          const g = checkCompletionGate(projectRoot, b.role);
+          gateStatus = g.ok ? "PASS" : "MISSING";
+          gateHint = g.ok ? "审片门禁通过" : "待更新审片结论";
+        }
       } else if (b.role.requiredGate !== "none") {
         const g = checkCompletionGate(projectRoot, b.role);
         gateStatus = g.ok ? "PASS" : "MISSING";
-        gateHint = g.ok ? "门禁通过" : g.code;
+        if (g.ok) {
+          gateHint = "门禁通过";
+        } else if (b.role.requiredGate === "script_gate") {
+          gateHint = "待撰写 script/SCREENPLAY.md";
+        } else if (b.role.requiredGate === "breakdown_gate") {
+          gateHint = "待输出分镜与空间契约";
+        } else if (b.role.requiredGate === "asm_gate") {
+          gateHint = "待合帧渲染样片";
+        } else if (b.role.requiredGate === "audio_check") {
+          gateHint = "待混音与频谱盲审";
+        } else {
+          gateHint = g.code;
+        }
       } else if (b.role.id === "DIRECTOR") {
-        gateStatus = contractExists ? "PASS" : "MISSING";
-        gateHint = contractExists ? "契约已锁定" : "待拆解剧本";
+        gateStatus = directorBreakdownDone ? "PASS" : "MISSING";
+        gateHint = directorBreakdownDone ? "分镜与定标就绪" : "待拆解剧本与定标";
       } else if (b.role.id === "VISION") {
         const eyeReady = fs.existsSync(path.join(projectRoot, "core", "eye.json"));
         gateStatus = eyeReady ? "PASS" : "MISSING";
@@ -355,9 +434,12 @@ export function buildWorkflowGraph(
 
     let done = false;
     if (wm.wave === 0) {
-      done = screenplayExists || contractExists;
+      // Strictly require an actual screenplay artifact — never mark W0 100% done from template boilerplate!
+      done = screenplayExists;
     } else if (wm.wave === 1) {
-      done = contractExists && (passable.length === 0 || passedCount >= Math.max(1, passable.length - 1));
+      done =
+        directorBreakdownDone &&
+        (passable.length === 0 || passedCount >= Math.max(1, passable.length - 1));
     } else if (wm.wave === 2 || wm.wave === 3) {
       done = passable.length > 0 && passedCount === passable.length;
     } else if (wm.wave === 4) {
@@ -376,10 +458,12 @@ export function buildWorkflowGraph(
     const artifactChecks = wm.keyArtifacts.map((label) => {
       let ready = false;
       if (label === "script/SCREENPLAY.md") ready = screenplayExists;
+      else if (label === "script/SHOTLIST.md") ready = shotlistExists;
+      else if (label === "core/camera.json") ready = cameraJsonExists;
       else if (label === "CONTRACT.md") ready = hasRoot && fs.existsSync(path.join(projectRoot, "CONTRACT.md"));
       else if (label === "core/layout.py") ready = hasRoot && fs.existsSync(path.join(projectRoot, "core", "layout.py"));
-      else if (label === "board/GREYBOX_APPROVED") ready = Boolean(project?.phase.greyboxApproved) || (hasRoot && fs.existsSync(path.join(projectRoot, "board", "GREYBOX_APPROVED")));
-      else if (label === "publish/*.blend") ready = Boolean(project?.checks.some((c) => c.blendExists));
+      else if (label === "board/GREYBOX_APPROVED") ready = greyboxApprovedExists;
+      else if (label === "publish/*.blend") ready = anyPublishBlend;
       else if (label === "audio/mix.wav") ready = Boolean(project?.audio.wavRel);
       else if (label === "core/eye.json") ready = hasRoot && fs.existsSync(path.join(projectRoot, "core", "eye.json"));
       else if (label === "stills/ASM/") ready = asmStillsReady;
@@ -531,6 +615,8 @@ export function buildWorkflowGraph(
     .filter((n) => n.status === "blocked" || n.status === "error" || n.gateStatus === "FAIL")
     .map((n) => ({ id: n.id, name: n.name, reason: n.lastError || n.gateHint || n.status }));
 
+  const activeWaves = waves.filter((w) => w.workingCount > 0).map((w) => w.wave);
+
   return {
     protocolVersion: A2A_PROTOCOL_VERSION,
     preset,
@@ -540,6 +626,7 @@ export function buildWorkflowGraph(
       currentWave,
       currentWaveCode: currentWaveObj.code,
       currentWaveLabel: currentWaveObj.label,
+      activeWaves,
       activeWorkingBots: activeWorking.map((n) => ({
         id: n.id,
         name: n.name,

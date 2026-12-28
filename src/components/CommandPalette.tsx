@@ -308,7 +308,7 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/68" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           onKeyDown={(e) => {
             if (e.key === "ArrowDown") {
@@ -322,31 +322,31 @@ export function CommandPalette({
               runSelected(filtered[activeIdx]);
             }
           }}
-          className="fixed left-1/2 top-[14%] z-50 w-[92vw] max-w-[580px] -translate-x-1/2 overflow-hidden rounded-[8px] border border-[#2f2c2a] bg-[#141312] shadow-[0_24px_64px_rgba(0,0,0,0.8)] focus:outline-none"
+          className="fixed left-1/2 top-[14%] z-50 w-[92vw] max-w-[580px] -translate-x-1/2 overflow-hidden rounded-[14px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] shadow-[var(--hc-popover-shadow)] focus:outline-none"
         >
           <Dialog.Title className="sr-only">命令面板</Dialog.Title>
-          <div className="flex items-center gap-2.5 border-b border-[#232120] px-3.5 py-2.5">
-            <Search className="h-4 w-4 shrink-0 text-[#6d6a65]" />
+          <div className="flex items-center gap-2.5 border-b border-[var(--hc-border)] px-4 py-3">
+            <Search className="h-4 w-4 shrink-0 text-[var(--hc-text-3)]" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="输入命令、角色名、管线任务或项目路径..."
-              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[#eceae6] placeholder:text-[#5c5954] focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:outline-none"
             />
             <Kbd>ESC</Kbd>
           </div>
 
-          <div className="max-h-[54vh] overflow-y-auto p-1.5">
+          <div className="max-h-[54vh] overflow-y-auto p-2">
             {groups.length === 0 ? (
-              <div className="py-10 text-center font-mono-code text-xs text-[#66635e]">没有匹配项</div>
+              <div className="py-10 text-center font-mono-code text-xs text-[var(--hc-text-3)]">没有匹配项</div>
             ) : (
               groups.map(([groupName, entries]) => (
-                <div key={groupName} className="mb-2 last:mb-0">
-                  <div className="px-2.5 py-1 font-mono-code text-[10px] tracking-wide text-[#66635e]">
+                <div key={groupName} className="mb-2.5 last:mb-0">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--hc-text-3)]">
                     {groupName}
                   </div>
-                  <div className="space-y-[1px]">
+                  <div className="space-y-0.5">
                     {entries.map(({ item, flatIdx }) => {
                       const active = flatIdx === activeIdx;
                       return (
@@ -356,22 +356,19 @@ export function CommandPalette({
                           onMouseEnter={() => setActiveIdx(flatIdx)}
                           onClick={() => runSelected(item)}
                           className={cn(
-                            "relative flex w-full items-center gap-2.5 rounded-[4px] px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+                            "relative flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors cursor-pointer",
                             active
-                              ? "bg-[#211f1e] text-[#eceae6]"
-                              : "text-[#b8b4ad] hover:bg-[#1a1817]",
+                              ? "bg-[var(--hc-active)] text-[var(--hc-text)]"
+                              : "text-[var(--hc-text-2)] hover:bg-[var(--hc-hover)]",
                           )}
                         >
-                          {active && (
-                            <span className="absolute bottom-1 left-0 top-1 w-[2px] bg-[#d89b60]" />
-                          )}
-                          <span className={cn("shrink-0", active ? "text-[#d89b60]" : "text-[#6d6a65]")}>
+                          <span className={cn("shrink-0", active ? "text-[var(--hc-accent)]" : "text-[var(--hc-text-3)]")}>
                             {item.icon}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-[12.5px]">{item.label}</div>
+                            <div className="truncate text-[12.5px] font-medium">{item.label}</div>
                             {item.hint && (
-                              <div className="truncate text-[11px] text-[#6d6a65]">{item.hint}</div>
+                              <div className="truncate text-[11px] text-[var(--hc-text-3)]">{item.hint}</div>
                             )}
                           </div>
                           {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
@@ -384,7 +381,7 @@ export function CommandPalette({
             )}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[#22201f] bg-[#100f0f] px-3.5 py-1.5 font-mono-code text-[10px] text-[#66635e]">
+          <div className="flex items-center justify-between border-t border-[var(--hc-border)] bg-[var(--hc-sidebar)] px-4 py-2 font-mono-code text-[10px] text-[var(--hc-text-3)]">
             <span className="flex items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <Kbd>↑</Kbd>

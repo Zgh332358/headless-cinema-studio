@@ -2026,3 +2026,49 @@ test("24. Template throughput & delivery upgrades: batch chunk=50, dual-profile 
   assert.equal(fetchPy.includes("_infer_preset"), true, "fetch_scene_assets.py must support story-aware preset inference");
   assert.equal(fetchPy.includes('elif preset == "urban":'), true, "fetch_scene_assets.py must include urban 3D COTS model preset");
 });
+
+test("25. Fresh template project starts at 0% (no false 100% W0 completion) and lights up only active waves", async () => {
+  const parentDir = makeTempDir("hc-w0-honest-");
+  const projDir = path.join(parentDir, "fresh-film");
+  try {
+    const initRes = initProjectFromTemplate(projDir, { frames: 300, fps: 30 });
+    assert.equal(initRes.ok, true);
+
+    const rt = new CinemaHarnessRuntime(projDir, { persist: false, watchFiles: false, preset: "cinema-22" });
+    const snap = await inspectProject(projDir);
+    const wf0 = rt.getWorkflowGraph(snap);
+
+    assert.equal(wf0.waves[0].progressPct, 0, "Fresh template project MUST NOT start with 100% W0 Screenplay");
+    assert.equal(wf0.waves[0].status, "pending");
+    assert.equal(wf0.waves[1].progressPct, 0, "Fresh template project MUST NOT falsely pass W1 from boilerplate CONTRACT.md");
+    assert.equal(wf0.waves[1].status, "pending");
+    assert.equal(wf0.summary.overallProgressPct, 0);
+    assert.deepEqual(wf0.summary.activeWaves, []);
+
+    // When WRITER starts working, ONLY W0 lights up in activeWaves
+    const writer = rt.bots.get("WRITER");
+    assert.ok(writer);
+    writer.status = "working";
+    writer.workingStartedAt = Date.now();
+    const wfWriting = rt.getWorkflowGraph(snap);
+    assert.deepEqual(wfWriting.summary.activeWaves, [0]);
+    assert.equal(wfWriting.waves[0].status, "active");
+    assert.equal(wfWriting.waves[0].progressPct, 50);
+    assert.equal(wfWriting.waves[1].status, "pending");
+
+    // Once WRITER writes script/SCREENPLAY.md and finishes, W0 reaches 100% while W1 stays 0%
+    writer.status = "idle";
+    writer.workingStartedAt = null;
+    fs.mkdirSync(path.join(projDir, "script"), { recursive: true });
+    fs.writeFileSync(path.join(projDir, "script", "SCREENPLAY.md"), "# Rainy Rooftop\nBeat 1...\n", "utf-8");
+    const wfDoneW0 = rt.getWorkflowGraph(snap);
+    assert.equal(wfDoneW0.waves[0].progressPct, 100);
+    assert.equal(wfDoneW0.waves[0].status, "done");
+    assert.equal(wfDoneW0.waves[1].progressPct, 0, "W1 must stay 0% until Director actually breaks down the screenplay");
+    assert.deepEqual(wfDoneW0.summary.activeWaves, []);
+
+    rt.dispose();
+  } finally {
+    rmDirSafe(parentDir);
+  }
+});

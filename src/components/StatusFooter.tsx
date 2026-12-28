@@ -15,9 +15,8 @@ interface StatusFooterProps {
 }
 
 /**
- * Pi / OpenCode / tmux-style 26px Full-Width Monospace Status Bar:
- * Consolidates Phase progress, film spec, RTX GPU telemetry, q.py lock, HITL gates, cost, and hc-host health
- * cleanly along the bottom edge without cluttering the header or sidebar.
+ * Calm 28px Studio Telemetry & HITL Gate Footer:
+ * Harmonized with the video's clean neutral surface and crisp 1px hairlines.
  */
 export function StatusFooter({
   project,
@@ -38,75 +37,80 @@ export function StatusFooter({
   const stopped = Boolean(project?.render.stopped);
 
   return (
-    <footer className="z-20 flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-[#232120] bg-[#121111] px-3 font-mono-code text-[10.5px] text-[#8a867f] select-none">
+    <footer className="z-20 flex h-[28px] shrink-0 items-center justify-between gap-3 border-t border-[var(--hc-border)] bg-[var(--hc-sidebar)] px-4 font-mono-code text-[10.5px] text-[var(--hc-text-3)] select-none">
       {/* Left: Phase + Film Spec + GPU + q.py lock */}
       <div className="flex min-w-0 items-center gap-3 overflow-hidden">
-        {/* Phase ticks + label */}
-        <div className="flex shrink-0 items-center gap-1.5" title={L(`当前阶段：${currentPhaseLabel}`, `Current Phase: ${currentPhaseLabel}`)}>
+        <div
+          className="flex shrink-0 items-center gap-1.5"
+          title={L(`当前阶段：${currentPhaseLabel}`, `Current Phase: ${currentPhaseLabel}`)}
+        >
           <div className="flex items-center gap-[3px]">
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <span
                 key={i}
                 className={cn(
-                  "h-[3px] w-2 rounded-[1px]",
+                  "h-[4px] w-2 rounded-full",
                   i < phaseIdx
-                    ? "bg-[#63b97f]"
+                    ? "bg-[var(--hc-ok)]"
                     : i === phaseIdx
-                      ? "bg-[#d89b60]"
-                      : "bg-[#2a2725]",
+                      ? "bg-[var(--hc-text-2)]"
+                      : "bg-[var(--hc-dot-idle)]",
                 )}
               />
             ))}
           </div>
-          <span className="text-[#d6d3cd]">{currentPhaseLabel}</span>
+          <span className="font-medium text-[var(--hc-text-2)]">{currentPhaseLabel}</span>
         </div>
 
         {project?.exists && (
           <>
-            <span className="hidden text-[#353230] md:inline">|</span>
-            <span className="hidden shrink-0 text-[#9c9891] md:inline">
+            <span className="hidden text-[var(--hc-border-strong)] md:inline">|</span>
+            <span className="hidden shrink-0 text-[var(--hc-text-2)] md:inline">
               {project.film.width}×{project.film.height} · {project.film.fps}fps · {project.film.frames}f
             </span>
           </>
         )}
 
-        <span className="hidden text-[#353230] lg:inline">|</span>
+        <span className="hidden text-[var(--hc-border-strong)] lg:inline">|</span>
 
-        {/* GPU telemetry + micro bar */}
         <div className="hidden shrink-0 items-center gap-2 lg:flex">
           {gpu?.available ? (
             <>
-              <span className="text-[#b8b4ad]">
+              <span className="text-[var(--hc-text-2)]">
                 {gpu.name.replace("NVIDIA GeForce ", "")} {gpu.utilizationPct}% {gpu.tempC}°C
               </span>
-              <span className="text-[#78746e]">
+              <span>
                 {(gpu.vramUsedMb / 1024).toFixed(1)}/{(gpu.vramTotalMb / 1024).toFixed(0)}GB
               </span>
-              <span className="h-[4px] w-9 overflow-hidden rounded-[1px] bg-[#242221]">
+              <span className="h-[4px] w-10 overflow-hidden rounded-full bg-[var(--hc-dot-idle)]">
                 <span
-                  className="block h-full bg-[#d89b60] transition-all duration-500"
-                  style={{ width: `${Math.max(3, vramPct)}%` }}
+                  className="block h-full rounded-full bg-[var(--hc-accent)] transition-all duration-500"
+                  style={{ width: `${Math.max(4, vramPct)}%` }}
                 />
               </span>
             </>
           ) : (
-            <span className="text-[#6d6a65]">CPU fallback</span>
+            <span>CPU fallback</span>
           )}
         </div>
 
-        <span className="hidden text-[#353230] xl:inline">|</span>
+        <span className="hidden text-[var(--hc-border-strong)] xl:inline">|</span>
 
         <span
           className={cn(
             "hidden shrink-0 xl:inline",
             project?.queue.gpuLocked
-              ? "text-[#d49e54]"
+              ? "text-[var(--hc-warn-text)]"
               : project?.queue.cpuLocked
-                ? "text-[#d89b60]"
-                : "text-[#63b97f]",
+                ? "text-[var(--hc-accent-text)]"
+                : "text-[var(--hc-ok-text)]",
           )}
         >
-          {project?.queue.gpuLocked ? "q.py:GPU-LOCK" : project?.queue.cpuLocked ? "q.py:CPU-LOCK" : "q.py:idle"}
+          {project?.queue.gpuLocked
+            ? "q.py:GPU-LOCK"
+            : project?.queue.cpuLocked
+              ? "q.py:CPU-LOCK"
+              : "q.py:idle"}
         </span>
       </div>
 
@@ -119,14 +123,14 @@ export function StatusFooter({
               onClick={() => onGateAction(greyboxApproved ? "revoke_greybox" : "approve_greybox")}
               title={
                 greyboxApproved
-                  ? L("点击撤销 Phase 2 灰盒放行（删除 board/GREYBOX_APPROVED）", "Click to revoke Phase 2 greybox approval (remove board/GREYBOX_APPROVED)")
-                  : L("审看动态灰盒预演后点击放行 Phase 3 建景（写入 board/GREYBOX_APPROVED）", "Approve Phase 2 greybox previs to unlock Phase 3 builders (write board/GREYBOX_APPROVED)")
+                  ? L("点击撤销 Phase 2 灰盒放行（删除 board/GREYBOX_APPROVED）", "Click to revoke Phase 2 greybox approval")
+                  : L("审看动态灰盒预演后点击放行 Phase 3 建景（写入 board/GREYBOX_APPROVED）", "Approve Phase 2 greybox previs")
               }
               className={cn(
-                "rounded-[3px] border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer",
+                "rounded-[5px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors cursor-pointer",
                 greyboxApproved
-                  ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991] hover:bg-[#63b97f]/20"
-                  : "border-[#d89b60]/30 bg-[#d89b60]/[0.07] text-[#dfb16f] hover:border-[#d89b60]/60 hover:text-[#f2cfa0]",
+                  ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
+                  : "border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] hover:text-[var(--hc-text)]",
               )}
             >
               {greyboxApproved ? "GREYBOX ✓" : "GREYBOX OK"}
@@ -137,14 +141,14 @@ export function StatusFooter({
               onClick={() => onGateAction(approved ? "revoke_render" : "approve_render")}
               title={
                 approved
-                  ? L("点击撤销批渲放行（删除 render/APPROVED）", "Click to revoke render approval (remove render/APPROVED)")
-                  : L("点击批准批渲放行（写入 render/APPROVED）", "Click to approve batch render (write render/APPROVED)")
+                  ? L("点击撤销批渲放行（删除 render/APPROVED）", "Click to revoke render approval")
+                  : L("点击批准批渲放行（写入 render/APPROVED）", "Click to approve batch render")
               }
               className={cn(
-                "rounded-[3px] border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer",
+                "rounded-[5px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors cursor-pointer",
                 approved
-                  ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991] hover:bg-[#63b97f]/20"
-                  : "border-[#2a2725] bg-[#161514] text-[#9c9891] hover:border-[#3d3936] hover:text-[#eceae6]",
+                  ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
+                  : "border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] hover:text-[var(--hc-text)]",
               )}
             >
               {approved ? "APPROVED ✓" : "APPROVE"}
@@ -159,10 +163,10 @@ export function StatusFooter({
                   : L("点击写入 render/STOP 安全急停", "Click to write render/STOP graceful halt")
               }
               className={cn(
-                "rounded-[3px] border px-1.5 py-[1px] text-[10px] transition-colors cursor-pointer",
+                "rounded-[5px] border px-1.5 py-[1px] text-[10px] font-medium transition-colors cursor-pointer",
                 stopped
-                  ? "border-[#d66560]/50 bg-[#d66560]/20 text-[#ee908b] hover:bg-[#d66560]/30"
-                  : "border-[#d66560]/25 bg-transparent text-[#c8726d] hover:bg-[#d66560]/12 hover:text-[#ee908b]",
+                  ? "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]"
+                  : "border-[var(--hc-fail-border)] bg-transparent text-[var(--hc-fail-text)] hover:bg-[var(--hc-fail-soft)]",
               )}
             >
               {stopped ? "STOPPED" : "STOP"}
@@ -170,27 +174,27 @@ export function StatusFooter({
           </div>
         )}
 
-        <span className="text-[#353230]">|</span>
+        <span className="text-[var(--hc-border-strong)]">|</span>
 
-        <span title={L("本次会话累计 API 费用", "Session API Cost")} className="text-[#b8b4ad]">
+        <span title={L("本次会话累计 API 费用", "Session API Cost")} className="tabular-nums text-[var(--hc-text-2)]">
           ${(roster?.totalCostUsd ?? 0).toFixed(4)}
         </span>
 
-        <span className="text-[#353230]">|</span>
+        <span className="text-[var(--hc-border-strong)]">|</span>
 
         {hostOnline && hostInfo ? (
           <span
-            className="inline-flex items-center gap-1.5 text-[#8a867f]"
+            className="inline-flex items-center gap-1.5 text-[var(--hc-text-2)]"
             title={`hc-host PID ${hostInfo.pid} · 127.0.0.1:${hostInfo.port}`}
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-[#63b97f]" />
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--hc-ok)]" />
             <span>hc-host:{hostInfo.port}</span>
           </span>
         ) : (
           <button
             type="button"
             onClick={onReconnectHost}
-            className="inline-flex items-center gap-1 text-[#e07d78] hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1 text-[var(--hc-fail-text)] hover:underline cursor-pointer"
           >
             <RefreshCw className="h-2.5 w-2.5" />
             <span>offline</span>

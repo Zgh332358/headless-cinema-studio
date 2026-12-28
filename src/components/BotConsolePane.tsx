@@ -38,8 +38,8 @@ interface PendingImageAttachment {
   id: string;
   name: string;
   mimeType: string;
-  data: string; // raw base64 (no data URL header)
-  previewUrl: string; // data URL for crisp immediate thumbnail
+  data: string;
+  previewUrl: string;
 }
 
 interface BotConsolePaneProps {
@@ -152,7 +152,6 @@ function getQuickPromptsForBot(botId: string, lang: "zh" | "en"): string[] {
   }
 }
 
-/** Compress large images client-side via Canvas to keep multimodal uploads fast & token-friendly. */
 async function readImageFileToAttachment(file: File): Promise<PendingImageAttachment | null> {
   if (!file.type.startsWith("image/")) return null;
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -162,7 +161,6 @@ async function readImageFileToAttachment(file: File): Promise<PendingImageAttach
     reader.readAsDataURL(file);
   });
 
-  // Small images (< 900 KB) keep exact original quality
   if (file.size <= 900 * 1024 && file.type !== "image/bmp") {
     const m = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
     if (!m) return null;
@@ -175,7 +173,6 @@ async function readImageFileToAttachment(file: File): Promise<PendingImageAttach
     };
   }
 
-  // Downscale large images to max 1600px JPEG
   try {
     const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -220,7 +217,7 @@ async function readImageFileToAttachment(file: File): Promise<PendingImageAttach
   };
 }
 
-/** Single-line quiet monospace trace row */
+/** Quiet single-line monospace trace row */
 function InlineTraceRow({ ev }: { ev: ConsoleEvent }) {
   const [open, setOpen] = useState(false);
   const isToolStart = ev.kind === "tool_start";
@@ -236,34 +233,38 @@ function InlineTraceRow({ ev }: { ev: ConsoleEvent }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="group flex w-full items-center gap-2 rounded-[4px] px-1.5 py-0.5 text-left transition-colors hover:bg-[#151413] cursor-pointer"
+        className="group flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--hc-hover)] cursor-pointer"
       >
         {open ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-[#5d5a55]" />
+          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--hc-text-3)]" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-[#5d5a55] group-hover:text-[#9c9891]" />
+          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--hc-text-3)] group-hover:text-[var(--hc-text-2)]" />
         )}
         <span
           className={cn(
-            "font-mono-code text-[10px] shrink-0",
-            isToolStart ? "text-[#d89b60]" : isToolEnd ? "text-[#63b97f]" : "text-[#6d6a65]",
+            "shrink-0 font-mono-code text-[10px]",
+            isToolStart
+              ? "text-[var(--hc-accent)]"
+              : isToolEnd
+                ? "text-[var(--hc-ok)]"
+                : "text-[var(--hc-text-3)]",
           )}
         >
           {isToolStart ? "▸" : isToolEnd ? "✓" : "·"}
         </span>
-        <span className="shrink-0 font-mono-code text-[11px] text-[#a9a59e]">{ev.title}</span>
+        <span className="shrink-0 font-mono-code text-[11px] text-[var(--hc-text-2)]">{ev.title}</span>
         {!open && previewLine && (
-          <span className="min-w-0 flex-1 truncate font-mono-code text-[10px] text-[#66635e]">
+          <span className="min-w-0 flex-1 truncate font-mono-code text-[10px] text-[var(--hc-text-3)]">
             {previewLine}
           </span>
         )}
-        <span className="ml-auto shrink-0 font-mono-code text-[9.5px] text-[#524f4b]">
+        <span className="ml-auto shrink-0 font-mono-code text-[9.5px] text-[var(--hc-text-3)]">
           {fmtTime(ev.ts)}
         </span>
       </button>
 
       {open && (
-        <pre className="ml-4 mt-1 max-h-56 overflow-y-auto border-l border-[#292625] bg-[#111010] px-3 py-2 font-mono-code text-[10.5px] leading-relaxed whitespace-pre-wrap break-words text-[#9c9891]">
+        <pre className="ml-4 mt-1 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-code-bg)] px-3 py-2 font-mono-code text-[10.5px] leading-relaxed text-[var(--hc-text-2)]">
           {ev.body}
         </pre>
       )}
@@ -271,10 +272,6 @@ function InlineTraceRow({ ev }: { ev: ConsoleEvent }) {
   );
 }
 
-/**
- * Cursor / Claude Code / OpenCode style grouped trace summary:
- * Collapses consecutive tool/system rows into one calm disclosure pill to keep the conversation readable.
- */
 function TraceGroupBlock({ items }: { items: ConsoleEvent[] }) {
   const { L } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -295,21 +292,21 @@ function TraceGroupBlock({ items }: { items: ConsoleEvent[] }) {
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="group inline-flex max-w-full items-center gap-2 rounded-[5px] border border-[#22201f] bg-[#121111] px-2.5 py-1 text-left transition-colors hover:border-[#33302d] hover:bg-[#161514] cursor-pointer"
+        className="group inline-flex max-w-full items-center gap-2 rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-2.5 py-1 text-left transition-colors hover:border-[var(--hc-border-strong)] hover:bg-[var(--hc-hover)] cursor-pointer"
       >
         {expanded ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-[#78746e]" />
+          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--hc-text-3)]" />
         ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-[#78746e] group-hover:text-[#d89b60]" />
+          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--hc-text-3)] group-hover:text-[var(--hc-accent)]" />
         )}
-        <span className="font-mono-code text-[10.5px] text-[#9c9891] group-hover:text-[#dcd9d3]">
+        <span className="font-mono-code text-[10.5px] text-[var(--hc-text-2)] group-hover:text-[var(--hc-text)]">
           {label}
         </span>
-        <span className="font-mono-code text-[9.5px] text-[#5a5753]">{fmtTime(lastTs)}</span>
+        <span className="font-mono-code text-[9.5px] text-[var(--hc-text-3)]">{fmtTime(lastTs)}</span>
       </button>
 
       {expanded && (
-        <div className="ml-2 mt-1 space-y-0.5 border-l border-[#242221] pl-2">
+        <div className="ml-2.5 mt-1 space-y-0.5 border-l border-[var(--hc-tree-line)] pl-2.5">
           {items.map((ev) => (
             <InlineTraceRow key={ev.id} ev={ev} />
           ))}
@@ -319,7 +316,7 @@ function TraceGroupBlock({ items }: { items: ConsoleEvent[] }) {
   );
 }
 
-/** OpenCode-style Left-Rule Dispatch Block */
+/** Crisp Card-Style A2A Dispatch Block */
 function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
   const [expanded, setExpanded] = useState(false);
   const [fullLog, setFullLog] = useState<string | null>(null);
@@ -355,11 +352,11 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
   };
 
   return (
-    <div className="rounded-[5px] border border-[#242221] border-l-2 border-l-[#d89b60] bg-[#121111] px-3 py-2">
+    <div className="rounded-[11px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 shadow-[var(--hc-card-shadow)]">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Network className="h-3.5 w-3.5 text-[#d89b60]" />
-          <span className="font-medium text-[#eceae6]">{ev.title}</span>
+          <Network className="h-3.5 w-3.5 text-[var(--hc-accent)]" />
+          <span className="font-semibold text-[var(--hc-text)]">{ev.title}</span>
           <Badge variant="accent" className="font-mono-code">
             {targetName}
             {targetId ? `:${targetId}` : ""}
@@ -383,7 +380,7 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
             <Badge
               variant="warn"
               className="font-mono-code"
-              title={`本次派活期间安全围栏自动防护 ${guardrailBlocks} 次（防护正常生效，不代表任务故障）`}
+              title={`本次派活期间安全围栏自动防护 ${guardrailBlocks} 次`}
             >
               FENCED×{guardrailBlocks}
             </Badge>
@@ -392,20 +389,20 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
             <Badge className="font-mono-code">${costUsd.toFixed(4)}</Badge>
           )}
         </div>
-        <span className="font-mono-code text-[10px] text-[#5e5b56]">{fmtTime(ev.ts)}</span>
+        <span className="font-mono-code text-[10px] text-[var(--hc-text-3)]">{fmtTime(ev.ts)}</span>
       </div>
 
       {firstLine && (
-        <div className="mt-1.5 border-l border-[#2e2b29] pl-2.5 text-[12px] leading-snug text-[#d6d3cd]">
+        <div className="mt-2 border-l-2 border-[var(--hc-accent-border)] pl-2.5 text-[12px] leading-snug text-[var(--hc-text-2)]">
           {firstLine}
         </div>
       )}
 
-      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 font-mono-code text-[10.5px] text-[#8a867f] transition-colors hover:text-[#eceae6] cursor-pointer"
+          className="inline-flex items-center gap-1 font-mono-code text-[10.5px] text-[var(--hc-text-3)] transition-colors hover:text-[var(--hc-text)] cursor-pointer"
         >
           {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           {expanded ? "收起输出" : "查看派活详情"}
@@ -415,7 +412,7 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
             type="button"
             onClick={handleLoadFull}
             disabled={loadingFull}
-            className="inline-flex items-center gap-1 font-mono-code text-[10.5px] text-[#d89b60] hover:underline cursor-pointer"
+            className="inline-flex items-center gap-1 font-mono-code text-[10.5px] text-[var(--hc-accent-text)] hover:underline cursor-pointer"
           >
             <FileText className="h-3 w-3" />
             {loadingFull ? "读取中..." : "按需加载完整日志"}
@@ -424,7 +421,7 @@ function DispatchEventBlock({ ev }: { ev: ConsoleEvent }) {
       </div>
 
       {expanded && (
-        <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-[4px] border border-[#232120] bg-[#0b0a0a] p-2.5 font-mono-code text-[10.5px] leading-relaxed text-[#a9a59e]">
+        <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-code-bg)] p-2.5 font-mono-code text-[10.5px] leading-relaxed text-[var(--hc-text-2)]">
           {fullLog ?? ev.body}
         </pre>
       )}
@@ -456,9 +453,9 @@ function StreamEntry({
       ? ((ev.meta as any).images as { name?: string; relPath?: string; mimeType?: string }[])
       : [];
     return (
-      <div className="rounded-r-[5px] border-l-2 border-[#d89b60] bg-[#151413] px-3.5 py-2.5">
-        <div className="mb-1 flex items-center justify-between font-mono-code text-[10px] text-[#78746e]">
-          <span className="text-[#d89b60]">USER</span>
+      <div className="rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-4 py-3">
+        <div className="mb-1.5 flex items-center justify-between font-mono-code text-[10px] text-[var(--hc-text-3)]">
+          <span className="font-semibold text-[var(--hc-text)]">You</span>
           <span>{fmtTime(ev.ts)}</span>
         </div>
         {attachedImages.length > 0 && (
@@ -470,7 +467,7 @@ function StreamEntry({
                   type="button"
                   onClick={() => onPreviewImage(fileUrl(img.relPath!), img.name || "附带图片")}
                   title={img.name || "点击查看大图"}
-                  className="group relative h-14 w-14 overflow-hidden rounded-[5px] border border-[#2d2a28] bg-[#0d0c0c] transition-colors hover:border-[#d89b60] cursor-pointer"
+                  className="group relative h-14 w-14 overflow-hidden rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] transition-colors hover:border-[var(--hc-accent)] cursor-pointer"
                 >
                   <img
                     src={fileUrl(img.relPath)}
@@ -481,16 +478,16 @@ function StreamEntry({
               ) : (
                 <span
                   key={`img_tag_${idx}`}
-                  className="inline-flex items-center gap-1 rounded-[4px] border border-[#2d2a28] bg-[#1a1817] px-2 py-1 font-mono-code text-[10px] text-[#c7c3bc]"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--hc-border)] bg-[var(--hc-surface)] px-2 py-1 font-mono-code text-[10px] text-[var(--hc-text-2)]"
                 >
-                  <ImagePlus className="h-3 w-3 text-[#d89b60]" />
+                  <ImagePlus className="h-3 w-3 text-[var(--hc-accent)]" />
                   {img.name || `图片 ${idx + 1}`}
                 </span>
               ),
             )}
           </div>
         )}
-        <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[#f0eee9]">
+        <div className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-[var(--hc-text)]">
           {ev.body}
         </div>
       </div>
@@ -501,7 +498,7 @@ function StreamEntry({
     return (
       <div className="group px-1 py-1.5">
         <div className="mb-1 flex items-center justify-between gap-2 font-mono-code text-[10.5px]">
-          <span className="font-medium text-[#9c9891]">{ev.title}</span>
+          <span className="font-medium text-[var(--hc-text-2)]">{ev.title}</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -510,12 +507,12 @@ function StreamEntry({
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1200);
               }}
-              className="inline-flex items-center gap-1 text-[10px] text-[#78746e] opacity-0 transition-opacity hover:text-[#eceae6] group-hover:opacity-100 cursor-pointer"
+              className="inline-flex items-center gap-1 text-[10px] text-[var(--hc-text-3)] opacity-0 transition-opacity hover:text-[var(--hc-text)] group-hover:opacity-100 cursor-pointer"
             >
-              {copied ? <Check className="h-2.5 w-2.5 text-[#63b97f]" /> : <Copy className="h-2.5 w-2.5" />}
+              {copied ? <Check className="h-2.5 w-2.5 text-[var(--hc-ok)]" /> : <Copy className="h-2.5 w-2.5" />}
               {copied ? "copied" : "copy"}
             </button>
-            <span className="text-[10px] text-[#524f4b]">{fmtTime(ev.ts)}</span>
+            <span className="text-[10px] text-[var(--hc-text-3)]">{fmtTime(ev.ts)}</span>
           </div>
         </div>
         <div className="md-prose" dangerouslySetInnerHTML={{ __html: html }} />
@@ -530,28 +527,31 @@ function StreamEntry({
   return (
     <div
       className={cn(
-        "rounded-r-[4px] border border-l-2 px-3.5 py-2.5",
+        "rounded-[11px] border px-3.5 py-2.5",
         isBlocked
-          ? "border-[#d66560]/20 border-l-[#d66560] bg-[#d66560]/[0.055]"
+          ? "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)]"
           : isGatePass
-            ? "border-[#63b97f]/20 border-l-[#63b97f] bg-[#63b97f]/[0.05]"
-            : "border-[#d49e54]/20 border-l-[#d49e54] bg-[#d49e54]/[0.055]",
+            ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)]"
+            : "border-[var(--hc-warn-border)] bg-[var(--hc-warn-soft)]",
       )}
     >
       <div className="mb-1 flex items-center justify-between gap-2 text-[11.5px]">
-        <div className="flex items-center gap-1.5 font-medium text-[#eceae6]">
+        <div className="flex items-center gap-1.5 font-semibold text-[var(--hc-text)]">
           {isBlocked ? (
-            <ShieldAlert className="h-3.5 w-3.5 text-[#e07d78]" />
+            <ShieldAlert className="h-3.5 w-3.5 text-[var(--hc-fail)]" />
           ) : (
             <ShieldCheck
-              className={cn("h-3.5 w-3.5", isGatePass ? "text-[#77c991]" : "text-[#dfb16f]")}
+              className={cn(
+                "h-3.5 w-3.5",
+                isGatePass ? "text-[var(--hc-ok)]" : "text-[var(--hc-warn)]",
+              )}
             />
           )}
           <span className="font-mono-code text-[11.5px]">{ev.title}</span>
         </div>
-        <span className="font-mono-code text-[10px] text-[#66635e]">{fmtTime(ev.ts)}</span>
+        <span className="font-mono-code text-[10px] text-[var(--hc-text-3)]">{fmtTime(ev.ts)}</span>
       </div>
-      <pre className="m-0 whitespace-pre-wrap break-words font-mono-code text-[11px] leading-relaxed text-[#c7c3bc]">
+      <pre className="m-0 whitespace-pre-wrap break-words font-mono-code text-[11px] leading-relaxed text-[var(--hc-text-2)]">
         {ev.body}
       </pre>
     </div>
@@ -589,7 +589,6 @@ export function BotConsolePane({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [events.length, activeBot?.role.id]);
 
-  // Close popovers on outside click or Escape
   useEffect(() => {
     if (!modelPopoverOpen && !guardrailMenuOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -614,7 +613,6 @@ export function BotConsolePane({
     };
   }, [modelPopoverOpen, guardrailMenuOpen]);
 
-  // Collapse consecutive low-level trace events for clean signal-to-noise ratio
   const groupedStream = useMemo(() => {
     const blocks: (
       | { type: "single"; ev: ConsoleEvent }
@@ -636,7 +634,6 @@ export function BotConsolePane({
     return blocks;
   }, [events]);
 
-  // Build curated quick-switch model list for the composer popover (current provider + other ready providers)
   const quickModelGroups = useMemo(() => {
     const currentProv = activeBot?.botConfig.provider || "stepfun";
     const profiles = catalog?.profiles || [];
@@ -678,9 +675,7 @@ export function BotConsolePane({
       });
     };
 
-    // 1. Current Subagent's provider first
     addGroup(currentProv);
-    // 2. Other providers that already have a valid key / Ollama
     for (const p of profiles) {
       if (p.hasKey) addGroup(p.id);
     }
@@ -780,20 +775,20 @@ export function BotConsolePane({
     : L("总控导演", "Director");
 
   return (
-    <main className="flex h-full min-h-0 flex-col bg-[#0d0c0c]">
-      {/* Single Clean 38px Session Header (no extra stacked guardrail chrome bar!) */}
-      <div className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[#22201f] bg-[#100f0f] px-3.5">
+    <main className="flex h-full min-h-0 flex-col bg-[var(--hc-bg)]">
+      {/* Aligned Section Header (matching StageCanvasPane's toolbar height cleanly) */}
+      <div className="flex h-[47px] shrink-0 items-center justify-between gap-2 border-b border-[var(--hc-border)] bg-[var(--hc-bg)] px-4">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full",
-              activeBot ? STATUS_DOT_CLASS[activeBot.status] : "bg-[#524f4b]",
+              "h-2 w-2 shrink-0 rounded-full",
+              activeBot ? STATUS_DOT_CLASS[activeBot.status] : "bg-[var(--hc-dot-subtle)]",
             )}
           />
-          <span className="truncate text-[13px] font-medium text-[#eceae6]">
+          <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--hc-text)]">
             {activeBotDisplayName}
           </span>
-          <span className="hidden font-mono-code text-[10.5px] text-[#66635e] sm:inline">
+          <span className="hidden rounded-[5px] bg-[var(--hc-tray)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--hc-text-3)] sm:inline">
             {activeBot?.role.id || "DIRECTOR"}
           </span>
           {activeBot && !activeBot.botConfig.hasKey && (
@@ -801,10 +796,10 @@ export function BotConsolePane({
               type="button"
               onClick={onConfigureActiveBot}
               title={L("点击为当前 Subagent 配置 API 密钥或切换模型", "Configure API Key or model for this agent")}
-              className="inline-flex items-center gap-1 rounded-[4px] border border-[#d49e54]/35 bg-[#d49e54]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#dfb16f] hover:bg-[#d49e54]/20 cursor-pointer"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--hc-warn-border)] bg-[var(--hc-warn-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--hc-warn-text)] hover:opacity-90 cursor-pointer"
             >
-              <KeyRound className="h-2.5 w-2.5" />
-              {L("未配密钥", "No API Key")}
+              <KeyRound className="h-2.5 w-2.5 shrink-0" />
+              <span>{L("未配密钥", "No Key")}</span>
             </button>
           )}
         </div>
@@ -814,25 +809,25 @@ export function BotConsolePane({
             value={activeBot?.activeBranchId || "main"}
             onChange={(e) => onSwitchBranch(e.target.value)}
             title={L("Pi 会话树分支", "Pi Session Tree Branch")}
-            className="h-6 rounded-[4px] border border-[#262423] bg-[#151413] px-2 font-mono-code text-[10.5px] text-[#b8b4ad] focus:border-[#423e3b] focus:outline-none"
+            className="h-7 rounded-[7px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] px-2 font-mono-code text-[10.5px] text-[var(--hc-text-2)] focus:border-[var(--hc-accent)] focus:outline-none"
           >
             {(activeBot?.branches || []).map((br) => (
-              <option key={br.id} value={br.id} className="bg-[#151413]">
+              <option key={br.id} value={br.id}>
                 {br.label} ({br.eventCount})
               </option>
             ))}
           </select>
 
-          <Button size="xs" variant="ghost" onClick={onFork} title={L("无损分叉当前会话树", "Fork current session branch")}>
+          <Button size="xs" variant="ghost" className="h-7" onClick={onFork} title={L("无损分叉当前会话树", "Fork current session branch")}>
             <GitFork className="h-3 w-3" />
             <span className="hidden font-mono-code sm:inline">/fork</span>
           </Button>
 
-          {/* Compact Guardrail Diagnostics Popover (replaces permanent 28px debug strip) */}
           <div ref={guardrailRef} className="relative">
             <Button
               size="xs"
               variant="ghost"
+              className="h-7"
               onClick={() => setGuardrailMenuOpen((v) => !v)}
               title={L("运行零成本围栏与完工门禁自测", "Run zero-cost guardrail & gate self-tests")}
             >
@@ -840,9 +835,9 @@ export function BotConsolePane({
               <span className="hidden xl:inline">{L("围栏", "Guards")}</span>
             </Button>
             {guardrailMenuOpen && (
-              <div className="absolute right-0 top-full z-40 mt-1 w-48 rounded-[6px] border border-[#2d2a28] bg-[#161514] p-1 shadow-[0_12px_32px_rgba(0,0,0,0.7)]">
-                <div className="px-2 py-1 font-mono-code text-[9.5px] text-[#6d6a65]">
-                  GUARDRAIL HOOKS
+              <div className="absolute right-0 top-full z-40 mt-1.5 w-52 rounded-[11px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] p-1.5 shadow-[var(--hc-popover-shadow)]">
+                <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--hc-text-3)]">
+                  {L("围栏与门禁自测", "Guardrail Hooks")}
                 </div>
                 <button
                   type="button"
@@ -850,9 +845,9 @@ export function BotConsolePane({
                     setGuardrailMenuOpen(false);
                     void onTestGuardrail("path_violation");
                   }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11.5px] text-[#d6d3cd] hover:bg-[#22201f] hover:text-[#e07d78] cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] text-[var(--hc-text)] hover:bg-[var(--hc-hover)] cursor-pointer"
                 >
-                  <ShieldAlert className="h-3 w-3 shrink-0 text-[#e07d78]" />
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--hc-fail)]" />
                   {L("测写路径围栏", "Test Path Fence")}
                 </button>
                 <button
@@ -861,9 +856,9 @@ export function BotConsolePane({
                     setGuardrailMenuOpen(false);
                     void onTestGuardrail("bare_blender");
                   }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11.5px] text-[#d6d3cd] hover:bg-[#22201f] hover:text-[#dfb16f] cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] text-[var(--hc-text)] hover:bg-[var(--hc-hover)] cursor-pointer"
                 >
-                  <Shield className="h-3 w-3 shrink-0 text-[#dfb16f]" />
+                  <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--hc-warn)]" />
                   {L("测 q.py 命令围栏", "Test Command Fence")}
                 </button>
                 <button
@@ -872,16 +867,16 @@ export function BotConsolePane({
                     setGuardrailMenuOpen(false);
                     void onTestGuardrail("completion_gate");
                   }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[11.5px] text-[#d6d3cd] hover:bg-[#22201f] hover:text-[#77c991] cursor-pointer"
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12px] text-[var(--hc-text)] hover:bg-[var(--hc-hover)] cursor-pointer"
                 >
-                  <ShieldCheck className="h-3 w-3 shrink-0 text-[#77c991]" />
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--hc-ok)]" />
                   {L("验完工门禁", "Verify Completion Gate")}
                 </button>
               </div>
             )}
           </div>
 
-          <Button size="xs" variant="secondary" onClick={onConfigureActiveBot} title={L("打开当前 Subagent 完整配置", "Open full Subagent settings")}>
+          <Button size="xs" variant="secondary" className="h-7" onClick={onConfigureActiveBot} title={L("打开当前 Subagent 完整配置", "Open full Subagent settings")}>
             <SlidersHorizontal className="h-3 w-3" />
             <span className="hidden sm:inline">{L("配置", "Config")}</span>
           </Button>
@@ -889,7 +884,7 @@ export function BotConsolePane({
       </div>
 
       {/* Airy Editorial Console Stream */}
-      <section className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-3.5">
+      <section className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {groupedStream.map((block) =>
           block.type === "traces" ? (
             <TraceGroupBlock key={block.id} items={block.items} />
@@ -904,16 +899,16 @@ export function BotConsolePane({
         <div ref={bottomRef} />
       </section>
 
-      {/* Multimodal Prompt Composer with Image Thumbnail Strip + Inline Model/Thinking Popover */}
-      <footer className="shrink-0 bg-[#0d0c0c] px-3.5 pb-3 pt-1.5">
+      {/* Crisp Elevated Card Composer */}
+      <footer className="shrink-0 bg-[var(--hc-bg)] px-4 pb-3.5 pt-1.5">
         {showQuickPrompts && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
+          <div className="mb-2.5 flex flex-wrap gap-1.5">
             {quickPrompts.map((q) => (
               <button
                 key={q}
                 type="button"
                 onClick={() => setInput(q)}
-                className="max-w-full truncate rounded-[5px] border border-[#232120] bg-[#131211] px-2.5 py-1 text-[11px] text-[#8a867f] transition-colors hover:border-[#3a3634] hover:bg-[#191817] hover:text-[#eceae6] cursor-pointer"
+                className="max-w-full truncate rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-2.5 py-1.5 text-[11.5px] text-[var(--hc-text-2)] transition-colors hover:border-[var(--hc-border-strong)] hover:bg-[var(--hc-hover)] hover:text-[var(--hc-text)] cursor-pointer"
               >
                 {q}
               </button>
@@ -929,13 +924,12 @@ export function BotConsolePane({
           onDragLeave={() => setDraggingOver(false)}
           onDrop={handleDrop}
           className={cn(
-            "relative rounded-[10px] border bg-[#141312] transition-colors",
+            "relative rounded-[14px] border bg-[var(--hc-surface)] shadow-[var(--hc-card-shadow)] transition-all",
             draggingOver
-              ? "border-[#d89b60] bg-[#1b1815]"
-              : "border-[#2a2725] focus-within:border-[#494440]",
+              ? "border-[var(--hc-accent)] bg-[var(--hc-active-wave-bg)]"
+              : "border-[var(--hc-border-strong)] focus-within:border-[var(--hc-accent)] focus-within:shadow-[0_0_0_3px_var(--hc-accent-soft)]",
           )}
         >
-          {/* Hidden file picker for image uploads */}
           <input
             ref={fileInputRef}
             type="file"
@@ -950,15 +944,14 @@ export function BotConsolePane({
             }}
           />
 
-          {/* Image Attachment Strip (Image 3 style: rounded thumbnails with circular × badges) */}
           {attachments.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 border-b border-[#211f1e] px-3 pt-2.5 pb-2">
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--hc-border)] px-3 pt-2.5 pb-2">
               {attachments.map((att) => (
                 <div key={att.id} className="group relative h-[52px] w-[52px] shrink-0">
                   <button
                     type="button"
                     onClick={() => setPreviewImg({ src: att.previewUrl, title: att.name })}
-                    className="h-full w-full overflow-hidden rounded-[7px] border border-[#33302d] bg-[#0b0a0a] cursor-pointer"
+                    className="h-full w-full overflow-hidden rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-tray)] cursor-pointer"
                     title={att.name}
                   >
                     <img
@@ -971,7 +964,7 @@ export function BotConsolePane({
                     type="button"
                     aria-label={`移除 ${att.name}`}
                     onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
-                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-[#363331] bg-[#1e1c1b] text-[#d6d3cd] shadow-sm transition-colors hover:bg-[#d66560] hover:text-white cursor-pointer"
+                    className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] shadow-sm transition-colors hover:bg-[var(--hc-fail)] hover:text-white cursor-pointer"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -982,7 +975,7 @@ export function BotConsolePane({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   title="继续添加图片"
-                  className="flex h-[52px] w-[52px] items-center justify-center rounded-[7px] border border-dashed border-[#2f2c2a] text-[#78746e] transition-colors hover:border-[#494440] hover:text-[#eceae6] cursor-pointer"
+                  className="flex h-[52px] w-[52px] items-center justify-center rounded-[8px] border border-dashed border-[var(--hc-border-strong)] text-[var(--hc-text-3)] transition-colors hover:border-[var(--hc-text)] hover:text-[var(--hc-text)] cursor-pointer"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -990,7 +983,6 @@ export function BotConsolePane({
             </div>
           )}
 
-          {/* Prompt Textarea */}
           <textarea
             rows={2}
             value={input}
@@ -1003,15 +995,13 @@ export function BotConsolePane({
               }
             }}
             placeholder={L(
-              `向 ${activeBotDisplayName} 发送指令（支持 Ctrl+V 粘贴或拖入图片）...`,
+              `向 ${activeBotDisplayName} 发送指令（支持 Ctrl+V 粘贴或拖入参考图）...`,
               `Message ${activeBotDisplayName} (paste or drop reference images)...`,
             )}
-            className="block max-h-36 w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[#eceae6] placeholder:text-[#5e5b56] focus:outline-none"
+            className="block max-h-36 w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[13px] leading-relaxed text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:outline-none"
           />
 
-          {/* Bottom Composer Action Bar (Image 2 + Image 3 unified toolbar) */}
-          <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
-            {/* Left: + Attach Image + Interactive Model & Thinking Popover Pill */}
+          <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
             <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
@@ -1021,12 +1011,11 @@ export function BotConsolePane({
                   "Attach images (PNG/JPG/WebP, or paste/drag-and-drop)",
                 )}
                 aria-label={L("上传图片", "Attach images")}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#9c9891] transition-colors hover:bg-[#22201f] hover:text-[#eceae6] cursor-pointer"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-[var(--hc-text-2)] transition-colors hover:bg-[var(--hc-hover)] hover:text-[var(--hc-text)] cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
               </button>
 
-              {/* Inline Subagent Model & Thinking Strength Selector Popover (Image 2) */}
               <div ref={popoverRef} className="relative min-w-0">
                 <button
                   type="button"
@@ -1038,50 +1027,50 @@ export function BotConsolePane({
                   className={cn(
                     "inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[11.5px] transition-colors cursor-pointer",
                     modelPopoverOpen
-                      ? "border-[#d89b60]/55 bg-[#22201f] text-[#f2f0ec]"
-                      : "border-transparent bg-transparent text-[#c7c3bc] hover:border-[#2a2725] hover:bg-[#1c1b1a] hover:text-[#eceae6]",
+                      ? "border-[var(--hc-border-strong)] bg-[var(--hc-tray)] text-[var(--hc-text)]"
+                      : "border-transparent bg-transparent text-[var(--hc-text-2)] hover:border-[var(--hc-border)] hover:bg-[var(--hc-hover)] hover:text-[var(--hc-text)]",
                   )}
                 >
                   <span
                     className={cn(
                       "h-1.5 w-1.5 shrink-0 rounded-full",
-                      activeBot?.botConfig.hasKey ? "bg-[#63b97f]" : "bg-[#dfb16f]",
+                      activeBot?.botConfig.hasKey ? "bg-[var(--hc-ok)]" : "bg-[var(--hc-warn)]",
                     )}
                   />
-                  <Sparkles className="h-3 w-3 shrink-0 text-[#d89b60]" />
-                  <span className="truncate font-medium">{activeModelId}</span>
-                  <span className="shrink-0 text-[10.5px] text-[#8a867f]">
+                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--hc-accent)]" />
+                  <span className="truncate font-medium text-[var(--hc-text)]">{activeModelId}</span>
+                  <span className="shrink-0 text-[10.5px] text-[var(--hc-text-3)]">
                     {thinkingShortLabel(activeThinking, lang)}
                   </span>
                   <ChevronDown
                     className={cn(
-                      "h-3 w-3 shrink-0 text-[#78746e] transition-transform",
+                      "h-3 w-3 shrink-0 text-[var(--hc-text-3)] transition-transform",
                       modelPopoverOpen && "rotate-180",
                     )}
                   />
                 </button>
 
-                {/* Upward Floating Popover (Image 2 architecture in Warm Obsidian) */}
                 {modelPopoverOpen && activeBot && (
-                  <div className="absolute bottom-full left-0 z-50 mb-2 w-[310px] overflow-hidden rounded-[10px] border border-[#2f2c2a] bg-[#161514] shadow-[0_20px_50px_rgba(0,0,0,0.82)]">
-                    {/* Model List Section */}
+                  <div className="absolute bottom-full left-0 z-50 mb-2 w-[316px] overflow-hidden rounded-[13px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] shadow-[var(--hc-popover-shadow)]">
                     <div className="max-h-[260px] overflow-y-auto p-2">
-                      <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] text-[#78746e]">
+                      <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[11px] text-[var(--hc-text-3)]">
                         <span>
                           {L("模型", "Models")} · {activeBotDisplayName}
                         </span>
-                        <span className="font-mono-code text-[9.5px] text-[#66635e]">
-                          {activeProviderId}
-                        </span>
+                        <span className="font-mono-code text-[10px]">{activeProviderId}</span>
                       </div>
 
                       <div className="space-y-2">
                         {quickModelGroups.map((group) => (
                           <div key={group.providerId} className="space-y-0.5">
                             {quickModelGroups.length > 1 && (
-                              <div className="flex items-center justify-between px-2 pt-1 font-mono-code text-[9.5px] text-[#6d6a65]">
+                              <div className="flex items-center justify-between px-2 pt-1 font-mono-code text-[10px] text-[var(--hc-text-3)]">
                                 <span>{group.providerLabel}</span>
-                                <span className={group.hasKey ? "text-[#77c991]" : "text-[#dfb16f]"}>
+                                <span
+                                  className={
+                                    group.hasKey ? "text-[var(--hc-ok-text)]" : "text-[var(--hc-warn-text)]"
+                                  }
+                                >
                                   {group.hasKey ? L("就绪", "Ready") : L("未配密钥", "No Key")}
                                 </span>
                               </div>
@@ -1104,22 +1093,20 @@ export function BotConsolePane({
                                     )
                                   }
                                   className={cn(
-                                    "flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition-colors cursor-pointer",
+                                    "flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors cursor-pointer",
                                     selected
-                                      ? "bg-[#252321] text-[#f5f3ef]"
-                                      : "text-[#c7c3bc] hover:bg-[#1e1c1b] hover:text-[#eceae6]",
+                                      ? "bg-[var(--hc-active)] font-medium text-[var(--hc-text)]"
+                                      : "text-[var(--hc-text-2)] hover:bg-[var(--hc-hover)] hover:text-[var(--hc-text)]",
                                   )}
                                 >
                                   <div className="flex min-w-0 items-center gap-1.5">
-                                    <span className="truncate font-mono-code text-[12px]">
-                                      {mId}
-                                    </span>
-                                    <span className="shrink-0 rounded-[3px] border border-[#2d2a28] bg-[#121111] px-1 py-[1px] text-[9px] text-[#8a867f]">
-                                      {L("支持图片", "Vision")}
+                                    <span className="truncate font-mono-code text-[12px]">{mId}</span>
+                                    <span className="shrink-0 rounded-[4px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-1 py-[1px] text-[9px] text-[var(--hc-text-3)]">
+                                      {L("视觉", "Vision")}
                                     </span>
                                   </div>
                                   {selected && (
-                                    <Check className="h-3.5 w-3.5 shrink-0 text-[#d89b60]" />
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-[var(--hc-accent)]" />
                                   )}
                                 </button>
                               );
@@ -1129,33 +1116,31 @@ export function BotConsolePane({
                       </div>
                     </div>
 
-                    {/* Switch Provider / API Key Entry Row (matching Image 2) */}
-                    <div className="border-t border-[#242221] p-1.5">
+                    <div className="border-t border-[var(--hc-border)] p-1.5">
                       <button
                         type="button"
                         onClick={() => {
                           setModelPopoverOpen(false);
                           onConfigureActiveBot();
                         }}
-                        className="flex w-full items-center justify-between rounded-[6px] px-2.5 py-2 text-left text-[12px] text-[#dcd9d3] transition-colors hover:bg-[#22201f] cursor-pointer"
+                        className="flex w-full items-center justify-between rounded-[7px] px-2.5 py-2 text-left text-[12px] text-[var(--hc-text)] transition-colors hover:bg-[var(--hc-hover)] cursor-pointer"
                       >
                         <div className="flex items-center gap-2">
-                          <KeyRound className="h-3.5 w-3.5 text-[#d89b60]" />
+                          <KeyRound className="h-3.5 w-3.5 text-[var(--hc-accent)]" />
                           <span>{L("切换供应商 / API Key", "Switch Provider / API Key")}</span>
-                          <span className="rounded-[3px] border border-[#322f2d] bg-[#121111] px-1 py-[1px] font-mono-code text-[9.5px] text-[#9c9891]">
+                          <span className="rounded-[4px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-1.5 py-[1px] font-mono-code text-[9.5px] text-[var(--hc-text-3)]">
                             API
                           </span>
                         </div>
-                        <ChevronRight className="h-3.5 w-3.5 text-[#78746e]" />
+                        <ChevronRight className="h-3.5 w-3.5 text-[var(--hc-text-3)]" />
                       </button>
                     </div>
 
-                    {/* Thinking Strength Segmented Control (matching Image 2) */}
-                    <div className="border-t border-[#242221] px-3 py-2.5">
-                      <div className="mb-1.5 text-[10.5px] text-[#8a867f]">
+                    <div className="border-t border-[var(--hc-border)] px-3 py-2.5">
+                      <div className="mb-1.5 text-[11px] font-medium text-[var(--hc-text-3)]">
                         {L("思考强度", "Thinking Effort")}
                       </div>
-                      <div className="grid grid-cols-5 gap-0.5 rounded-[6px] border border-[#262423] bg-[#0e0d0d] p-0.5">
+                      <div className="grid grid-cols-5 gap-0.5 rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-0.5">
                         {THINKING_SEGMENTS.map((seg) => {
                           const selected =
                             activeThinking === seg.value ||
@@ -1167,10 +1152,10 @@ export function BotConsolePane({
                               disabled={updatingModel}
                               onClick={() => void handleSelectThinking(seg.value)}
                               className={cn(
-                                "rounded-[4px] py-1 text-center text-[11px] font-medium transition-colors cursor-pointer",
+                                "rounded-[6px] py-1 text-center text-[11px] font-medium transition-all cursor-pointer",
                                 selected
-                                  ? "bg-[#262422] text-[#f2f0ec] shadow-sm"
-                                  : "text-[#7c7872] hover:text-[#d6d3cd]",
+                                  ? "bg-[var(--hc-surface)] text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
+                                  : "text-[var(--hc-text-3)] hover:text-[var(--hc-text)]",
                               )}
                             >
                               {L(seg.zh, seg.en)}
@@ -1184,7 +1169,6 @@ export function BotConsolePane({
               </div>
             </div>
 
-            {/* Right: Abort + Crisp Send Button (Image 2 + Image 3 style) */}
             <div className="flex shrink-0 items-center gap-1.5">
               {activeBot?.status === "working" && (
                 <Button variant="danger" size="xs" onClick={onAbort} title={L("中止当前运行", "Abort current run")}>
@@ -1199,10 +1183,10 @@ export function BotConsolePane({
                 title={L("发送指令 (Enter)", "Send (Enter)")}
                 aria-label={L("发送", "Send")}
                 className={cn(
-                  "flex h-7 w-7 items-center justify-center rounded-full transition-colors cursor-pointer",
+                  "flex h-7 w-7 items-center justify-center rounded-full transition-all cursor-pointer",
                   !sending && (input.trim() || attachments.length > 0)
-                    ? "bg-[#eceae6] text-[#111010] hover:bg-white"
-                    : "bg-[#22201f] text-[#5a5753] cursor-not-allowed",
+                    ? "bg-[var(--hc-text)] text-[var(--hc-ink-inv)] hover:opacity-90 shadow-sm"
+                    : "bg-[var(--hc-tray)] text-[var(--hc-text-3)] cursor-not-allowed",
                 )}
               >
                 <ArrowUp className="h-3.5 w-3.5 stroke-[2.25]" />
@@ -1212,7 +1196,6 @@ export function BotConsolePane({
         </div>
       </footer>
 
-      {/* Image Preview Lightbox */}
       <ModalDialog
         open={Boolean(previewImg)}
         onOpenChange={(open) => !open && setPreviewImg(null)}
@@ -1224,7 +1207,7 @@ export function BotConsolePane({
             <img
               src={previewImg.src}
               alt={previewImg.title}
-              className="max-h-[72vh] rounded-[6px] border border-[#2a2725] object-contain"
+              className="max-h-[72vh] rounded-[10px] border border-[var(--hc-border)] object-contain"
             />
           </div>
         )}

@@ -186,6 +186,7 @@ export interface WorkflowGraphSnapshot {
     currentWave: number;
     currentWaveCode: string;
     currentWaveLabel: string;
+    activeWaves?: number[];
     activeWorkingBots: {
       id: string;
       name: string;

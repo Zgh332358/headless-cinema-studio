@@ -257,7 +257,7 @@ export function SettingsDialog({
   const isProvOllama = provId.trim() === "ollama";
 
   const inputCls =
-    "w-full rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2.5 py-1.5 font-mono-code text-xs text-[#eceae6] placeholder:text-[#55524e] focus:border-[#d89b60]/70 focus:outline-none";
+    "w-full rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none";
 
   const handleSelectBotToEdit = (bot: BotRosterItem) => {
     setEditingBotId(bot.role.id);
@@ -530,24 +530,24 @@ export function SettingsDialog({
 
   const navItemCls = (active: boolean) =>
     cn(
-      "flex w-full items-center gap-2 rounded-[5px] px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer",
+      "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer",
       active
-        ? "bg-[#22201f] font-medium text-[#f2f0ec]"
-        : "text-[#8b8780] hover:bg-[#191817] hover:text-[#d6d3cd]",
+        ? "bg-[var(--hc-active)] font-medium text-[var(--hc-text)]"
+        : "text-[var(--hc-text-2)] hover:bg-[var(--hc-hover)] hover:text-[var(--hc-text)]",
     );
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/72" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex h-[86vh] max-h-[780px] w-[94vw] max-w-[960px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[8px] border border-[#2d2a28] bg-[#141312] shadow-[0_24px_64px_rgba(0,0,0,0.8)] focus:outline-none">
-          {/* Left Navigation Sidebar (reference screenshot layout) */}
-          <aside className="flex w-[196px] shrink-0 flex-col border-r border-[#232120] bg-[#111010] p-3">
-            <div className="mb-3 px-2 pt-1">
-              <Dialog.Title className="text-[14px] font-semibold tracking-tight text-[#eceae6]">
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px]" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex h-[86vh] max-h-[780px] w-[94vw] max-w-[960px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[16px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] shadow-[var(--hc-popover-shadow)] focus:outline-none">
+          {/* Left Navigation Sidebar */}
+          <aside className="flex w-[206px] shrink-0 flex-col border-r border-[var(--hc-border)] bg-[var(--hc-sidebar)] p-3.5">
+            <div className="mb-3.5 px-2 pt-1">
+              <Dialog.Title className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--hc-text)]">
                 {L("设置", "Settings")}
               </Dialog.Title>
-              <Dialog.Description className="mt-0.5 text-[10.5px] text-[#6d6a65]">
+              <Dialog.Description className="mt-0.5 text-[11px] text-[var(--hc-text-3)]">
                 {L("模型接入与 Subagent 路由", "Models & Subagent Routing")}
               </Dialog.Description>
             </div>
@@ -558,7 +558,7 @@ export function SettingsDialog({
                 onClick={() => setSection("agents")}
                 className={navItemCls(section === "agents")}
               >
-                <Bot className="h-3.5 w-3.5 shrink-0 text-[#d89b60]" />
+                <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--hc-accent)]" />
                 <span>{L("Subagent 接入", "Subagent Models")}</span>
               </button>
               <button
@@ -566,7 +566,7 @@ export function SettingsDialog({
                 onClick={() => setSection("providers")}
                 className={navItemCls(section === "providers")}
               >
-                <Database className="h-3.5 w-3.5 shrink-0 text-[#9c9891]" />
+                <Database className="h-3.5 w-3.5 shrink-0 text-[var(--hc-text-3)]" />
                 <span>{L("模型提供商", "Providers")}</span>
               </button>
               <button
@@ -574,12 +574,12 @@ export function SettingsDialog({
                 onClick={() => setSection("defaults")}
                 className={navItemCls(section === "defaults")}
               >
-                <Sliders className="h-3.5 w-3.5 shrink-0 text-[#9c9891]" />
+                <Sliders className="h-3.5 w-3.5 shrink-0 text-[var(--hc-text-3)]" />
                 <span>{L("初始默认值", "Initial Defaults")}</span>
               </button>
             </nav>
 
-            <div className="mt-auto rounded-[5px] border border-[#232120] bg-[#151413] p-2.5 text-[10.5px] leading-relaxed text-[#7c7872]">
+            <div className="mt-auto rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-2.5 text-[10.5px] leading-relaxed text-[var(--hc-text-3)]">
               {L(
                 "所有非密钥配置（提供商、接口地址、模型）会自动保存；API 密钥仅存内存/系统钥匙串，绝不写明文文件。",
                 "All non-secret settings (provider, base URL, model) persist automatically. API keys stay strictly in RAM / OS Keychain and never touch disk in plaintext.",
@@ -588,18 +588,18 @@ export function SettingsDialog({
           </aside>
 
           {/* Right Main Panel */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--hc-bg)]">
             {/* Top header bar */}
-            <div className="flex shrink-0 items-center justify-between border-b border-[#232120] px-5 py-3">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--hc-border)] px-5 py-3.5">
               <div>
-                <h2 className="text-[14px] font-semibold text-[#eceae6]">
+                <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--hc-text)]">
                   {section === "agents"
                     ? L("Subagent 独立模型接入", "Per-Subagent Model Endpoints")
                     : section === "providers"
                       ? L("模型提供商与密钥池", "Model Providers & Key Pool")
                       : L("全局初始默认值", "Global Initial Defaults")}
                 </h2>
-                <p className="mt-0.5 text-[11.5px] text-[#8a867f]">
+                <p className="mt-0.5 text-[11.5px] text-[var(--hc-text-2)]">
                   {section === "agents"
                     ? L(
                         "每个 Subagent 均持有独立持久化的模型接口配置，随时可点「编辑」单独修改并测试连通。",
@@ -628,7 +628,6 @@ export function SettingsDialog({
               {/* ================= SECTION 1: SUBAGENT INDEPENDENT ENDPOINTS ================= */}
               {section === "agents" && (
                 <div className="space-y-4">
-                  {/* Saved Subagent cards list (always visible, click 编辑 to edit anytime) */}
                   <div className="space-y-1.5">
                     {bots.map((bot) => {
                       const active = editingBotId === bot.role.id;
@@ -637,18 +636,18 @@ export function SettingsDialog({
                         <div
                           key={bot.role.id}
                           className={cn(
-                            "flex items-center justify-between gap-3 rounded-[6px] border px-3.5 py-2.5 transition-colors",
+                            "flex items-center justify-between gap-3 rounded-[11px] border px-3.5 py-2.5 transition-all",
                             active
-                              ? "border-[#d89b60]/55 bg-[#1b1918]"
-                              : "border-[#262423] bg-[#100f0f] hover:border-[#363331]",
+                              ? "border-[var(--hc-accent-border)] bg-[var(--hc-active-wave-bg)]"
+                              : "border-[var(--hc-border)] bg-[var(--hc-surface)] hover:border-[var(--hc-border-strong)]",
                           )}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[12.5px] font-medium text-[#f0eee9]">
+                              <span className="text-[12.5px] font-semibold text-[var(--hc-text)]">
                                 {botDisplayName(bot.role.id, bot.role.name)}
                               </span>
-                              <span className="font-mono-code text-[10.5px] text-[#78746e]">
+                              <span className="font-mono-code text-[10.5px] text-[var(--hc-text-3)]">
                                 {bot.role.id}
                               </span>
                               <Badge variant={cfg.hasKey ? "ok" : "warn"}>
@@ -656,12 +655,12 @@ export function SettingsDialog({
                                 {formatKeySourceLabel(cfg.keySource)}
                               </Badge>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[#9c9891]">
-                              <span className="text-[#e4b584]">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-code text-[11px] text-[var(--hc-text-2)]">
+                              <span className="font-medium text-[var(--hc-accent-text)]">
                                 {cfg.provider}/{cfg.modelId}
                               </span>
                               {cfg.baseUrl && (
-                                <span className="truncate text-[#66635e]">{cfg.baseUrl}</span>
+                                <span className="truncate text-[var(--hc-text-3)]">{cfg.baseUrl}</span>
                               )}
                             </div>
                           </div>
@@ -678,11 +677,10 @@ export function SettingsDialog({
                     })}
                   </div>
 
-                  {/* Active Subagent Inline Editor */}
                   {editingBot && botDraft && (
                     <div className="space-y-3 pt-1">
                       <div className="flex items-center justify-between">
-                        <div className="text-xs font-medium text-[#eceae6]">
+                        <div className="text-xs font-semibold text-[var(--hc-text)]">
                           {L("编辑独立接入", "Edit Endpoint")}：
                           {botDisplayName(editingBot.role.id, editingBot.role.name)} ({editingBot.role.id})
                         </div>
@@ -736,10 +734,9 @@ export function SettingsDialog({
                 </div>
               )}
 
-              {/* ================= SECTION 2: PROVIDERS (REFERENCE SCREENSHOT) ================= */}
+              {/* ================= SECTION 2: PROVIDERS ================= */}
               {section === "providers" && (
                 <div className="space-y-4">
-                  {/* Top saved provider cards */}
                   <div className="space-y-1.5">
                     {savedProfiles.map((prof) => {
                       const active = provId === prof.id;
@@ -747,18 +744,18 @@ export function SettingsDialog({
                         <div
                           key={prof.id}
                           className={cn(
-                            "flex items-center justify-between gap-3 rounded-[6px] border px-3.5 py-2.5 transition-colors",
+                            "flex items-center justify-between gap-3 rounded-[11px] border px-3.5 py-2.5 transition-all",
                             active
-                              ? "border-[#d89b60]/55 bg-[#1b1918]"
-                              : "border-[#262423] bg-[#100f0f] hover:border-[#363331]",
+                              ? "border-[var(--hc-accent-border)] bg-[var(--hc-active-wave-bg)]"
+                              : "border-[var(--hc-border)] bg-[var(--hc-surface)] hover:border-[var(--hc-border-strong)]",
                           )}
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[12.5px] font-medium text-[#eceae6]">
+                              <span className="text-[12.5px] font-semibold text-[var(--hc-text)]">
                                 {prof.label}
                               </span>
-                              <span className="font-mono-code text-[10.5px] text-[#75716b]">
+                              <span className="font-mono-code text-[10.5px] text-[var(--hc-text-3)]">
                                 {prof.id}
                               </span>
                               <Badge variant={prof.hasKey ? "ok" : "warn"}>
@@ -775,10 +772,10 @@ export function SettingsDialog({
                                 <Badge variant="accent">自定义 API</Badge>
                               )}
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-code text-[10.5px] text-[#7c7872]">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-code text-[10.5px] text-[var(--hc-text-3)]">
                               <span className="truncate">{prof.baseUrl || "内置默认接口"}</span>
                               {prof.models.length > 0 && (
-                                <span className="text-[#9c9891]">
+                                <span className="text-[var(--hc-text-2)]">
                                   · {prof.models.slice(0, 3).join(", ")}
                                   {prof.models.length > 3 ? ` +${prof.models.length - 3}` : ""}
                                 </span>
@@ -793,7 +790,7 @@ export function SettingsDialog({
                                 variant="ghost"
                                 title="删除自定义提供商"
                                 onClick={() => void onDeleteProvider(prof.id)}
-                                className="h-6 w-6 text-[#8a867f] hover:text-[#e07d78]"
+                                className="h-6 w-6 text-[var(--hc-text-3)] hover:text-[var(--hc-fail-text)]"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -811,10 +808,9 @@ export function SettingsDialog({
                     })}
                   </div>
 
-                  {/* Provider Editor Card (unified, no mode switch) */}
-                  <div className="space-y-3.5 rounded-[6px] border border-[#262423] bg-[#100f0f] p-4">
+                  <div className="space-y-3.5 rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="space-y-1 text-[11.5px] text-[#9c9891]">
+                      <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
                         <span>快速选择内置提供商</span>
                         <select
                           value={
@@ -830,36 +826,30 @@ export function SettingsDialog({
                           className={inputCls}
                         >
                           {builtinProviders.map((p) => (
-                            <option key={p.id} value={p.id} className="bg-[#141312]">
+                            <option key={p.id} value={p.id}>
                               {p.label} ({p.id}){p.hasKey ? " ✓" : ""}
                             </option>
                           ))}
-                          <option value="__custom__" className="bg-[#141312]">
+                          <option value="__custom__">
                             自定义提供商（下方手填 ID）
                           </option>
                         </select>
                       </label>
 
-                      <label className="space-y-1 text-[11.5px] text-[#9c9891]">
+                      <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
                         <span>接口协议</span>
                         <select
                           value={provApi}
                           onChange={(e) => setProvApi(e.target.value as CustomApiProtocol | "")}
                           className={inputCls}
                         >
-                          <option value="" className="bg-[#141312]">
-                            自动匹配
-                          </option>
-                          <option value="openai-completions" className="bg-[#141312]">
-                            OpenAI 兼容 (/chat/completions)
-                          </option>
-                          <option value="anthropic-messages" className="bg-[#141312]">
-                            Anthropic 兼容 (/messages)
-                          </option>
+                          <option value="">自动匹配</option>
+                          <option value="openai-completions">OpenAI 兼容 (/chat/completions)</option>
+                          <option value="anthropic-messages">Anthropic 兼容 (/messages)</option>
                         </select>
                       </label>
 
-                      <label className="space-y-1 text-[11.5px] text-[#9c9891]">
+                      <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
                         <span>提供商标识 ID（可自定义）</span>
                         <input
                           value={provId}
@@ -869,7 +859,7 @@ export function SettingsDialog({
                         />
                       </label>
 
-                      <label className="space-y-1 text-[11.5px] text-[#9c9891]">
+                      <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
                         <span>显示名称</span>
                         <input
                           value={provLabel}
@@ -880,7 +870,7 @@ export function SettingsDialog({
                       </label>
                     </div>
 
-                    <label className="block space-y-1 text-[11.5px] text-[#9c9891]">
+                    <label className="block space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
                       <span>接口地址（Base URL）</span>
                       <input
                         value={provBaseUrl}
@@ -890,9 +880,8 @@ export function SettingsDialog({
                       />
                     </label>
 
-                    {/* API Key */}
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11.5px] text-[#9c9891]">
+                      <div className="flex items-center justify-between text-[11.5px] text-[var(--hc-text-2)]">
                         <span>API 密钥</span>
                         {provHasKey && provKeySource === "provider_pool" && !provClearKey && (
                           <button
@@ -901,7 +890,7 @@ export function SettingsDialog({
                               setProvApiKey("");
                               setProvClearKey(true);
                             }}
-                            className="text-[10.5px] text-[#e07d78] hover:underline cursor-pointer"
+                            className="text-[10.5px] text-[var(--hc-fail-text)] hover:underline cursor-pointer"
                           >
                             清除已存密钥
                           </button>
@@ -925,43 +914,42 @@ export function SettingsDialog({
                       />
 
                       {isProvOllama ? (
-                        <div className="text-[11px] text-[#77c991]">
+                        <div className="text-[11px] text-[var(--hc-ok-text)]">
                           Ollama 本地模型免密钥，直接保存即可使用。
                         </div>
                       ) : provApiKey.trim() ? (
-                        <div className="text-[11px] text-[#77c991]">
+                        <div className="text-[11px] text-[var(--hc-ok-text)]">
                           点击「保存」后该密钥将立即生效，并同步解锁所有使用「{provId}」的 Subagent。
                         </div>
                       ) : provHasKey && !provClearKey ? (
-                        <div className="text-[11px] text-[#77c991]">
+                        <div className="text-[11px] text-[var(--hc-ok-text)]">
                           {provEnvDetected && provKeySource === "env"
                             ? `已检测到环境变量（${provEnvVars.join(" / ")}），可直接留空使用。`
                             : "密钥已就绪（保存在内存/系统钥匙串中），留空将保持现有密钥不变。"}
                         </div>
                       ) : (
-                        <div className="text-[11px] text-[#dfb16f]">
+                        <div className="text-[11px] text-[var(--hc-warn-text)]">
                           未检测到环境变量。请填写 API 密钥
                           {provEnvVars.length > 0 ? `，或设置环境变量 ${provEnvVars.join(" / ")}` : ""}。
                         </div>
                       )}
 
                       {isTauriDesktop() && !isProvOllama && (
-                        <label className="inline-flex items-center gap-1.5 pt-0.5 text-[11px] text-[#b8b4ad] cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 pt-0.5 text-[11px] text-[var(--hc-text-2)] cursor-pointer">
                           <input
                             type="checkbox"
                             checked={provStoreKeychain}
                             onChange={(e) => setProvStoreKeychain(e.target.checked)}
-                            className="h-3.5 w-3.5 accent-[#d89b60]"
+                            className="h-3.5 w-3.5 accent-[var(--hc-accent)]"
                           />
                           <span>同步加密存入操作系统钥匙串（重启自动恢复）</span>
                         </label>
                       )}
                     </div>
 
-                    {/* Models list (matching reference screenshot) */}
-                    <div className="space-y-2 border-t border-[#22201f] pt-3">
+                    <div className="space-y-2 border-t border-[var(--hc-border)] pt-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-[12px] font-medium text-[#dcd9d3]">模型</span>
+                        <span className="text-[12px] font-medium text-[var(--hc-text)]">模型</span>
                         <Button
                           size="xs"
                           variant="secondary"
@@ -977,9 +965,9 @@ export function SettingsDialog({
                         </Button>
                       </div>
 
-                      <div className="rounded-[5px] border border-dashed border-[#2b2927] bg-[#0c0b0b] p-2.5">
+                      <div className="rounded-[9px] border border-dashed border-[var(--hc-border-strong)] bg-[var(--hc-surface)] p-2.5">
                         {provModels.length === 0 ? (
-                          <div className="py-1 text-center text-[11px] text-[#66635e]">
+                          <div className="py-1 text-center text-[11px] text-[var(--hc-text-3)]">
                             正在使用内置目录的全部模型；挑选或添加模型后，将在 Subagent 下拉列表中优先展示
                           </div>
                         ) : (
@@ -987,7 +975,7 @@ export function SettingsDialog({
                             {provModels.map((m) => (
                               <span
                                 key={m}
-                                className="inline-flex items-center gap-1 rounded-[4px] border border-[#d89b60]/35 bg-[#d89b60]/12 px-2 py-0.5 font-mono-code text-[10.5px] text-[#e4b584]"
+                                className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] px-2 py-0.5 font-mono-code text-[10.5px] text-[var(--hc-accent-text)]"
                               >
                                 <span>{m}</span>
                                 <button
@@ -995,7 +983,7 @@ export function SettingsDialog({
                                   onClick={() =>
                                     setProvModels((prev) => prev.filter((x) => x !== m))
                                   }
-                                  className="text-[#9c9891] hover:text-[#eceae6] cursor-pointer"
+                                  className="text-[var(--hc-text-3)] hover:text-[var(--hc-text)] cursor-pointer"
                                   aria-label={`移除 ${m}`}
                                 >
                                   <X className="h-2.5 w-2.5" />
@@ -1008,7 +996,7 @@ export function SettingsDialog({
 
                       {provDiscovered.length > 0 && (
                         <div className="space-y-1">
-                          <div className="text-[10.5px] text-[#7c7872]">
+                          <div className="text-[10.5px] text-[var(--hc-text-3)]">
                             点击添加已获取的可用模型：
                           </div>
                           <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
@@ -1024,10 +1012,10 @@ export function SettingsDialog({
                                     )
                                   }
                                   className={cn(
-                                    "rounded-[4px] border px-2 py-0.5 font-mono-code text-[10px] transition-colors cursor-pointer",
+                                    "rounded-[6px] border px-2 py-0.5 font-mono-code text-[10px] transition-colors cursor-pointer",
                                     already
-                                      ? "border-[#63b97f]/40 bg-[#63b97f]/12 text-[#77c991]"
-                                      : "border-[#262423] bg-[#151413] text-[#9c9891] hover:border-[#3d3936] hover:text-[#eceae6]",
+                                      ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
+                                      : "border-[var(--hc-border)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] hover:border-[var(--hc-border-strong)] hover:text-[var(--hc-text)]",
                                   )}
                                 >
                                   {already ? "✓ " : "+ "}
@@ -1040,7 +1028,7 @@ export function SettingsDialog({
                       )}
 
                       {provDiscoverNote && (
-                        <div className="text-[11px] text-[#9c9891]">{provDiscoverNote}</div>
+                        <div className="text-[11px] text-[var(--hc-text-2)]">{provDiscoverNote}</div>
                       )}
 
                       {addingProvModel ? (
@@ -1075,14 +1063,13 @@ export function SettingsDialog({
                       )}
                     </div>
 
-                    {/* Per-Key Concurrency Limit + Dedicated API Key Concurrency Probe */}
-                    <div className="space-y-2.5 border-t border-[#22201f] pt-3">
+                    <div className="space-y-2.5 border-t border-[var(--hc-border)] pt-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-[12px] font-medium text-[#dcd9d3]">
+                          <div className="text-[12px] font-medium text-[var(--hc-text)]">
                             {L("API Key 并发上限与单独并发压测", "API Key Concurrency Limit & Dedicated Probe")}
                           </div>
-                          <div className="text-[10.5px] text-[#7c7872]">
+                          <div className="text-[10.5px] text-[var(--hc-text-3)]">
                             {L(
                               "阶梯发出极轻量请求（1→N 并发），精准测出该 Key 触发 429 前的安全并发上限，并由运行时信号量自动限流排队。",
                               "Ladder-probes ultra-light requests (1→N) to measure this key's exact pre-429 ceiling, enforced automatically by the runtime semaphore.",
@@ -1092,7 +1079,7 @@ export function SettingsDialog({
                       </div>
 
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                        <label className="space-y-1 text-[11px] text-[#9c9891]">
+                        <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                           <span>{L("该 Key 并发上限（0 = 不限）", "Key Max Concurrency (0 = off)")}</span>
                           <input
                             type="number"
@@ -1105,7 +1092,7 @@ export function SettingsDialog({
                           />
                         </label>
 
-                        <label className="space-y-1 text-[11px] text-[#9c9891]">
+                        <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                           <span>{L("压测模型 ID", "Probe Model ID")}</span>
                           <input
                             value={provProbeModel}
@@ -1119,10 +1106,10 @@ export function SettingsDialog({
                           <select
                             value={provProbeMax}
                             onChange={(e) => setProvProbeMax(Number(e.target.value))}
-                            className="h-[30px] rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2 font-mono-code text-xs text-[#eceae6] focus:border-[#d89b60]/70 focus:outline-none"
+                            className="h-[30px] rounded-[7px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2 font-mono-code text-xs text-[var(--hc-text)] focus:border-[var(--hc-accent)] focus:outline-none"
                           >
                             {[4, 6, 8, 10, 12].map((n) => (
-                              <option key={n} value={n} className="bg-[#141312]">
+                              <option key={n} value={n}>
                                 1→{n}
                               </option>
                             ))}
@@ -1137,7 +1124,7 @@ export function SettingsDialog({
                             {provProbingConc ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <Gauge className="h-3.5 w-3.5 text-[#d89b60]" />
+                              <Gauge className="h-3.5 w-3.5 text-[var(--hc-accent)]" />
                             )}
                             {provProbingConc ? L("阶梯压测中...", "Probing...") : L("测此 Key 并发", "Probe Key")}
                           </Button>
@@ -1147,17 +1134,17 @@ export function SettingsDialog({
                       {provConcResult && (
                         <div
                           className={cn(
-                            "space-y-2 rounded-[5px] border px-3 py-2.5 text-[11px]",
+                            "space-y-2 rounded-[10px] border px-3 py-2.5 text-[11px]",
                             provConcResult.ok
-                              ? "border-[#d89b60]/35 bg-[#161412]"
-                              : "border-[#d66560]/35 bg-[#d66560]/[0.07]",
+                              ? "border-[var(--hc-accent-border)] bg-[var(--hc-surface)]"
+                              : "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)]",
                           )}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-mono-code text-[11px] font-medium text-[#f0eee9]">
+                            <span className="font-mono-code text-[11px] font-medium text-[var(--hc-text)]">
                               {provConcResult.provider}/{provConcResult.modelId} · Key {provConcResult.keyFingerprint}
                             </span>
-                            <span className="font-mono-code text-[10px] text-[#8a867f]">
+                            <span className="font-mono-code text-[10px] text-[var(--hc-text-3)]">
                               {provConcResult.totalDurationMs}ms
                             </span>
                           </div>
@@ -1174,20 +1161,20 @@ export function SettingsDialog({
                                     key={s.concurrency}
                                     title={s.sampleError || `${s.succeeded}/${s.concurrency} OK (${s.avgLatencyMs}ms)`}
                                     className={cn(
-                                      "rounded-[4px] border px-2 py-1 font-mono-code text-[10px]",
+                                      "rounded-[6px] border px-2 py-1 font-mono-code text-[10px]",
                                       clean
-                                        ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]"
+                                        ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
                                         : rl
-                                          ? "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#f0d0a8]"
-                                          : "border-[#d66560]/40 bg-[#d66560]/12 text-[#ee908b]",
+                                          ? "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)]"
+                                          : "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
                                     )}
                                   >
                                     <span className="font-semibold">{s.concurrency}×</span>{" "}
                                     {s.succeeded}/{s.concurrency}
                                     {rl ? (
-                                      <span className="ml-1 text-[#ee908b]">{s.rateLimited}×429</span>
+                                      <span className="ml-1 text-[var(--hc-fail-text)]">{s.rateLimited}×429</span>
                                     ) : s.failed > 0 ? (
-                                      <span className="ml-1 text-[#ee908b]">{s.failed}×ERR</span>
+                                      <span className="ml-1 text-[var(--hc-fail-text)]">{s.failed}×ERR</span>
                                     ) : (
                                       <span className="ml-1 opacity-75">{s.avgLatencyMs}ms</span>
                                     )}
@@ -1196,7 +1183,7 @@ export function SettingsDialog({
                               })}
                             </div>
                           )}
-                          <div className={provConcResult.ok ? "text-[#dcd9d3]" : "text-[#ee908b]"}>
+                          <div className={provConcResult.ok ? "text-[var(--hc-text-2)]" : "text-[var(--hc-fail-text)]"}>
                             {provConcResult.summary}
                           </div>
                           {provConcResult.ok && provConcResult.maxSafeConcurrency > 0 && (
@@ -1239,7 +1226,7 @@ export function SettingsDialog({
                       )}
                     </div>
 
-                    <div className="flex justify-end gap-2 border-t border-[#22201f] pt-3">
+                    <div className="flex justify-end gap-2 border-t border-[var(--hc-border)] pt-3">
                       <Button variant="ghost" onClick={() => onOpenChange(false)}>
                         取消
                       </Button>
@@ -1259,13 +1246,12 @@ export function SettingsDialog({
               {/* ================= SECTION 3: INITIAL DEFAULTS ONLY ================= */}
               {section === "defaults" && (
                 <div className="space-y-4">
-                  {/* Director Parallel Dispatch Pool Control */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#242221] bg-[#100f0f] px-3.5 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-4 py-3">
                     <div>
-                      <div className="text-xs font-medium text-[#eceae6]">
+                      <div className="text-xs font-semibold text-[var(--hc-text)]">
                         {L("总控导演并行派活并发上限", "Director Parallel Dispatch Concurrency")}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#8a867f]">
+                      <div className="mt-0.5 text-[11px] text-[var(--hc-text-2)]">
                         {L(
                           "代码级信号量自动排队调度：超出上限的并行子 Agent 会自动排队等待空闲槽位，绝不触发 429 并发风暴。",
                           "Code-enforced semaphore queue: excess async sub-agents queue automatically until a slot frees up, preventing 429 storms.",
@@ -1281,10 +1267,10 @@ export function SettingsDialog({
                             type="button"
                             onClick={() => void onUpdateConcurrency({ maxConcurrentDispatches: n })}
                             className={cn(
-                              "h-7 min-w-[28px] rounded-[4px] border px-2 text-xs transition-colors cursor-pointer",
+                              "h-7 min-w-[28px] rounded-[7px] border px-2 text-xs transition-all cursor-pointer",
                               active
-                                ? "border-[#d89b60] bg-[#d89b60]/18 font-semibold text-[#f2d0ab]"
-                                : "border-[#2a2725] bg-[#0d0c0c] text-[#9c9891] hover:border-[#3d3936] hover:text-[#eceae6]",
+                                ? "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] font-semibold text-[var(--hc-accent-text)]"
+                                : "border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] hover:text-[var(--hc-text)]",
                             )}
                           >
                             {n}
@@ -1294,7 +1280,7 @@ export function SettingsDialog({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[#d89b60]/25 bg-[#d89b60]/[0.06] px-3 py-2 text-[11.5px] text-[#e4b584]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] px-3.5 py-2.5 text-[11.5px] text-[var(--hc-accent-text)]">
                     <span>
                       此处双档位仅作为新建或重置 Subagent 时的初始默认值；如需立即修改某个角色，请切到左侧「Subagent 接入」。
                     </span>
@@ -1308,7 +1294,7 @@ export function SettingsDialog({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono-code text-[10.5px] text-[#78746e]">PRESETS</span>
+                    <span className="font-mono-code text-[10.5px] text-[var(--hc-text-3)]">Presets</span>
                     {DEFAULT_PRESETS.map((p) => (
                       <Button
                         key={p.label}
@@ -1327,10 +1313,9 @@ export function SettingsDialog({
                     ))}
                   </div>
 
-                  {/* High Tier */}
-                  <div className="rounded-[6px] border border-[#242221] bg-[#100f0f] p-3.5">
+                  <div className="rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
                     <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-xs font-medium text-[#eceae6]">
+                      <span className="text-xs font-semibold text-[var(--hc-text)]">
                         强推理档初始默认（总控导演 / 灯光 / 声音 / 审片）
                       </span>
                       <Badge variant={config?.high.hasKey ? "ok" : "warn"}>
@@ -1339,7 +1324,7 @@ export function SettingsDialog({
                       </Badge>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>提供商（Provider）</span>
                         <input
                           value={highProvider}
@@ -1347,7 +1332,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>模型 ID</span>
                         <input
                           value={highModel}
@@ -1355,7 +1340,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>接口地址（Base URL）</span>
                         <input
                           value={highUrl}
@@ -1363,7 +1348,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>API Key（填入将同步写入该提供商密钥池）</span>
                         <input
                           type="password"
@@ -1376,10 +1361,9 @@ export function SettingsDialog({
                     </div>
                   </div>
 
-                  {/* Fast Tier */}
-                  <div className="rounded-[6px] border border-[#242221] bg-[#100f0f] p-3.5">
+                  <div className="rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
                     <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-xs font-medium text-[#eceae6]">
+                      <span className="text-xs font-semibold text-[var(--hc-text)]">
                         轻量降本档初始默认（并行建景小组与自定义建景 Bot）
                       </span>
                       <Badge variant={config?.fast.hasKey ? "ok" : "warn"}>
@@ -1388,7 +1372,7 @@ export function SettingsDialog({
                       </Badge>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>提供商（Provider）</span>
                         <input
                           value={fastProvider}
@@ -1396,7 +1380,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>模型 ID</span>
                         <input
                           value={fastModel}
@@ -1404,7 +1388,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>接口地址（Base URL）</span>
                         <input
                           value={fastUrl}
@@ -1412,7 +1396,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>API Key（填入将同步写入该提供商密钥池）</span>
                         <input
                           type="password"
@@ -1425,14 +1409,13 @@ export function SettingsDialog({
                     </div>
                   </div>
 
-                  {/* 451 Fallback Vision Model */}
-                  <div className="rounded-[6px] border border-[#2a2520] bg-[#100f0f] p-3.5">
+                  <div className="rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
                     <div className="mb-2.5 flex items-center justify-between gap-2">
                       <div>
-                        <span className="text-xs font-medium text-[#eceae6]">
+                        <span className="text-xs font-semibold text-[var(--hc-text)]">
                           451 备选视觉模型（可选 · 防 CRITIC 审片撞风控盲审）
                         </span>
-                        <p className="mt-0.5 text-[10.5px] text-[#7c7872]">
+                        <p className="mt-0.5 text-[10.5px] text-[var(--hc-text-3)]">
                           当主模型读取实拍参考照触发 HTTP 451 内容风控时，自动隔离上下文并切换此视觉模型完成审片。
                         </p>
                       </div>
@@ -1446,7 +1429,7 @@ export function SettingsDialog({
                               setFbUrl("");
                               setFbKey("");
                             }}
-                            className="rounded-[4px] border border-[#2a2725] px-1.5 py-0.5 text-[10px] text-[#8a867f] hover:text-[#eceae6] cursor-pointer"
+                            className="rounded-[6px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] px-2 py-0.5 text-[10px] text-[var(--hc-text-2)] hover:text-[var(--hc-text)] cursor-pointer"
                           >
                             清空
                           </button>
@@ -1470,7 +1453,7 @@ export function SettingsDialog({
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2.5">
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>备选提供商（如 google / openai / anthropic）</span>
                         <input
                           value={fbProvider}
@@ -1479,7 +1462,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>备选视觉模型 ID</span>
                         <input
                           value={fbModel}
@@ -1488,7 +1471,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>接口地址（留空使用内置默认地址）</span>
                         <input
                           value={fbUrl}
@@ -1497,7 +1480,7 @@ export function SettingsDialog({
                           className={inputCls}
                         />
                       </label>
-                      <label className="space-y-1 text-[11px] text-[#8a867f]">
+                      <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
                         <span>API Key（留空沿用该提供商密钥池或环境变量）</span>
                         <input
                           type="password"
@@ -1511,12 +1494,12 @@ export function SettingsDialog({
                   </div>
 
                   {isTauriDesktop() && (
-                    <label className="flex items-center gap-2 rounded-[5px] border border-[#242221] bg-[#100f0f] px-3 py-2 text-xs text-[#c7c3bc] cursor-pointer">
+                    <label className="flex items-center gap-2 rounded-[9px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-3 py-2 text-xs text-[var(--hc-text-2)] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={storeDefaultKeychain}
                         onChange={(e) => setStoreDefaultKeychain(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-[#d89b60]"
+                        className="h-3.5 w-3.5 accent-[var(--hc-accent)]"
                       />
                       <span>同步加密存入操作系统钥匙串（Windows Credential Manager / Keychain）</span>
                     </label>

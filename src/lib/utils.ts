@@ -32,12 +32,12 @@ export const STATUS_LABEL_ZH: Record<BotRuntimeStatus, string> = {
 };
 
 export const STATUS_DOT_CLASS: Record<BotRuntimeStatus, string> = {
-  idle: "bg-[#524f4b]",
-  working: "bg-[#d89b60] animate-pulse",
-  needs_input: "bg-[#d49e54]",
-  blocked: "bg-[#d66560]",
-  done: "bg-[#63b97f]",
-  error: "bg-[#d66560]",
+  idle: "bg-[var(--hc-dot-subtle)]",
+  working: "bg-[var(--hc-accent)] shadow-[0_0_0_3px_var(--hc-accent-soft)] animate-pulse",
+  needs_input: "bg-[var(--hc-warn)]",
+  blocked: "bg-[var(--hc-fail)]",
+  done: "bg-[var(--hc-ok)]",
+  error: "bg-[var(--hc-fail)]",
 };
 
 export const CHECK_STATUS_ZH: Record<"PASS" | "WARN" | "FAIL" | "MISSING", string> = {

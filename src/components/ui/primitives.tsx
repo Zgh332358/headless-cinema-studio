@@ -12,9 +12,9 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 /**
- * OpenCode / Pi Architectural Button:
- * - Tight 4px corners, matte tactile surfaces, zero glass gradients or neon glow.
- * - High-contrast warm ivory primary CTA (#eceae6 on #111010) for clear visual anchor.
+ * Calibrated Concentric Studio Button:
+ * - Harmonized 8px/7px radii, crisp 1px hairline borders, whisper optical elevation.
+ * - High-contrast ink primary CTA (#111113 in Light / #f3f3f5 in Dark).
  */
 export function Button({
   className,
@@ -25,29 +25,29 @@ export function Button({
 }: ButtonProps) {
   const variants: Record<ButtonVariant, string> = {
     primary:
-      "bg-[#eceae6] text-[#111010] hover:bg-[#ffffff] font-medium border border-[#eceae6]",
+      "bg-[var(--hc-text)] text-[var(--hc-ink-inv)] hover:opacity-90 font-medium border border-transparent shadow-[0_1px_2px_rgba(17,17,19,0.12)]",
     accent:
-      "bg-[#d89b60]/12 text-[#e4b584] hover:bg-[#d89b60]/20 font-medium border border-[#d89b60]/35",
+      "bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)] hover:bg-[var(--hc-accent)]/18 font-medium border border-[var(--hc-accent-border)]",
     secondary:
-      "bg-[#171615] text-[#d6d3cd] hover:bg-[#211f1e] hover:text-[#eceae6] border border-[#2a2725]",
+      "bg-[var(--hc-surface)] text-[var(--hc-text)] hover:bg-[var(--hc-hover)] border border-[var(--hc-border-strong)] shadow-[0_1px_2px_rgba(17,17,19,0.03)]",
     ghost:
-      "bg-transparent text-[#9c9891] hover:text-[#eceae6] hover:bg-[#1a1918] border border-transparent",
+      "bg-transparent text-[var(--hc-text-2)] hover:text-[var(--hc-text)] hover:bg-[var(--hc-hover)] border border-transparent",
     danger:
-      "bg-[#d66560]/10 text-[#e07d78] hover:bg-[#d66560]/18 border border-[#d66560]/30",
+      "bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)] hover:opacity-90 border border-[var(--hc-fail-border)]",
     success:
-      "bg-[#63b97f]/10 text-[#77c991] hover:bg-[#63b97f]/18 border border-[#63b97f]/30",
+      "bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)] hover:opacity-90 border border-[var(--hc-ok-border)]",
   };
   const sizes: Record<ButtonSize, string> = {
-    xs: "h-6 px-2 text-[11px] rounded-[4px] gap-1",
-    sm: "h-7 px-2.5 text-[12px] rounded-[4px] gap-1.5",
-    md: "h-8 px-3.5 text-[12px] rounded-[5px] gap-1.5",
-    icon: "h-7 w-7 rounded-[4px] p-0 justify-center",
+    xs: "h-6 px-2.5 text-[11px] rounded-[7px] gap-1",
+    sm: "h-7 px-3 text-[12px] rounded-[8px] gap-1.5",
+    md: "h-8 px-3.5 text-[12.5px] rounded-[8px] gap-1.5",
+    icon: "h-7 w-7 rounded-[7px] p-0 justify-center",
   };
   return (
     <button
       type={type}
       className={cn(
-        "inline-flex items-center whitespace-nowrap transition-colors duration-100 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#d89b60]/60 disabled:opacity-35 disabled:cursor-not-allowed",
+        "inline-flex items-center whitespace-nowrap transition-all duration-150 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--hc-accent)]/35 disabled:opacity-35 disabled:cursor-not-allowed",
         variants[variant],
         sizes[size],
         className,
@@ -66,17 +66,17 @@ export function Badge({
   ...props
 }: HTMLAttributes<HTMLSpanElement> & { variant?: BadgeVariant }) {
   const styles: Record<BadgeVariant, string> = {
-    default: "bg-[#181716] text-[#9c9891] border-[#292625]",
-    ok: "bg-[#63b97f]/10 text-[#77c991] border-[#63b97f]/25",
-    warn: "bg-[#d49e54]/10 text-[#dfb16f] border-[#d49e54]/25",
-    fail: "bg-[#d66560]/10 text-[#e07d78] border-[#d66560]/25",
-    info: "bg-[#1c1b1a] text-[#dcd9d3] border-[#33302d]",
-    accent: "bg-[#d89b60]/12 text-[#e4b584] border-[#d89b60]/28",
+    default: "bg-[var(--hc-tray)] text-[var(--hc-text-2)] border-[var(--hc-border)]",
+    ok: "bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)] border-[var(--hc-ok-border)]",
+    warn: "bg-[var(--hc-warn-soft)] text-[var(--hc-warn-text)] border-[var(--hc-warn-border)]",
+    fail: "bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)] border-[var(--hc-fail-border)]",
+    info: "bg-[var(--hc-info-soft)] text-[var(--hc-info)] border-[var(--hc-info)]/20",
+    accent: "bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)] border-[var(--hc-accent-border)]",
   };
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium leading-none tracking-tight",
+        "inline-flex items-center gap-1 rounded-[6px] border px-2 py-[3px] text-[10.5px] font-medium leading-none tracking-tight",
         styles[variant],
         className,
       )}
@@ -91,7 +91,7 @@ export function Kbd({ children, className }: { children: ReactNode; className?: 
   return (
     <kbd
       className={cn(
-        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[3px] border border-[#2d2a28] bg-[#161514] px-1 font-mono-code text-[10px] leading-none text-[#8a867f]",
+        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] border border-[var(--hc-border-strong)] bg-[var(--hc-tray)] px-1.5 font-mono-code text-[10px] leading-none text-[var(--hc-text-2)]",
         className,
       )}
     >
@@ -118,26 +118,26 @@ export function ModalDialog({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px]" />
         <Dialog.Content
           className={cn(
-            "fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[8px] border border-[#2d2a28] bg-[#141312] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.75)] focus:outline-none",
+            "fixed left-1/2 top-1/2 z-50 flex max-h-[88vh] w-[92vw] -translate-x-1/2 -translate-y-1/2 flex-col rounded-[16px] border border-[var(--hc-border-strong)] bg-[var(--hc-surface)] p-5 shadow-[var(--hc-popover-shadow)] focus:outline-none",
             maxWidth,
           )}
         >
-          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#232120] pb-3">
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--hc-border)] pb-3.5">
             <div>
-              <Dialog.Title className="text-[14px] font-semibold tracking-tight text-[#eceae6]">
+              <Dialog.Title className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--hc-text)]">
                 {title}
               </Dialog.Title>
               {description && (
-                <Dialog.Description className="mt-1 text-[11.5px] leading-relaxed text-[#8b8780]">
+                <Dialog.Description className="mt-1 text-[12px] leading-relaxed text-[var(--hc-text-2)]">
                   {description}
                 </Dialog.Description>
               )}
             </div>
             <Dialog.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="关闭" className="h-6 w-6">
+              <Button variant="ghost" size="icon" aria-label="关闭" className="h-7 w-7">
                 <X className="h-3.5 w-3.5" />
               </Button>
             </Dialog.Close>

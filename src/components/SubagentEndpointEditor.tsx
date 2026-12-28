@@ -223,7 +223,7 @@ export function SubagentEndpointEditor({
     providerHasKey;
 
   const inputCls =
-    "w-full rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2.5 py-1.5 font-mono-code text-xs text-[#eceae6] placeholder:text-[#55524e] focus:border-[#d89b60]/70 focus:outline-none";
+    "w-full rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none";
 
   const handleSelectPresetProvider = (nextId: string) => {
     const prof = savedProfiles.find((p) => p.id === nextId);
@@ -419,7 +419,7 @@ export function SubagentEndpointEditor({
   }, [savedProfiles, builtinProviders]);
 
   return (
-    <div className="space-y-3.5 rounded-[6px] border border-[#262423] bg-[#100f0f] p-3.5">
+    <div className="space-y-3.5 rounded-[12px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
       {/* Status & Live Test Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -451,10 +451,10 @@ export function SubagentEndpointEditor({
             value={probeMax}
             onChange={(e) => setProbeMax(Number(e.target.value))}
             title={L("并发阶梯探测上限", "Max concurrency probe level")}
-            className="h-6 rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-1.5 font-mono-code text-[10.5px] text-[#c7c3bc] focus:border-[#d89b60]/70 focus:outline-none"
+            className="h-6 rounded-[6px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-1.5 font-mono-code text-[10.5px] text-[var(--hc-text)] focus:border-[var(--hc-accent)] focus:outline-none"
           >
             {[4, 6, 8, 10, 12].map((n) => (
-              <option key={n} value={n} className="bg-[#141312]">
+              <option key={n} value={n}>
                 1→{n}
               </option>
             ))}
@@ -466,7 +466,7 @@ export function SubagentEndpointEditor({
             disabled={probingConc || testing || !draft.provider.trim() || !draft.modelId.trim()}
             title={L("对该 API Key 单独发起阶梯并发压测，测出 429 真实上限", "Probe this API key's exact concurrency ceiling")}
           >
-            {probingConc ? <Loader2 className="h-3 w-3 animate-spin" /> : <Gauge className="h-3 w-3 text-[#d89b60]" />}
+            {probingConc ? <Loader2 className="h-3 w-3 animate-spin" /> : <Gauge className="h-3 w-3 text-[var(--hc-accent)]" />}
             {probingConc ? L("探测中...", "Probing...") : L("并发测试", "Concurrency Test")}
           </Button>
         </div>
@@ -474,7 +474,7 @@ export function SubagentEndpointEditor({
 
       {/* Unified Provider / Protocol / Base URL fields */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-        <label className="space-y-1 text-[11px] text-[#9c9891]">
+        <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
           <span>{L("快速选择提供商", "Provider Preset")}</span>
           <select
             value={
@@ -490,17 +490,17 @@ export function SubagentEndpointEditor({
             className={inputCls}
           >
             {providerOptions.map((p) => (
-              <option key={p.id} value={p.id} className="bg-[#141312]">
+              <option key={p.id} value={p.id}>
                 {p.label} ({p.id}){p.hasKey ? " ✓" : ""}
               </option>
             ))}
-            <option value="__custom__" className="bg-[#141312]">
+            <option value="__custom__">
               {L("自定义标识（右侧手填）", "Custom ID (type on right)")}
             </option>
           </select>
         </label>
 
-        <label className="space-y-1 text-[11px] text-[#9c9891]">
+        <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
           <span>{L("提供商标识（可自定义）", "Provider ID (editable)")}</span>
           <input
             value={draft.provider}
@@ -517,7 +517,7 @@ export function SubagentEndpointEditor({
           />
         </label>
 
-        <label className="space-y-1 text-[11px] text-[#9c9891]">
+        <label className="space-y-1 text-[11px] text-[var(--hc-text-2)]">
           <span>{L("接口协议", "API Protocol")}</span>
           <select
             value={draft.api || ""}
@@ -528,20 +528,20 @@ export function SubagentEndpointEditor({
             }
             className={inputCls}
           >
-            <option value="" className="bg-[#141312]">
+            <option value="">
               {L("自动匹配", "Auto")}
             </option>
-            <option value="openai-completions" className="bg-[#141312]">
+            <option value="openai-completions">
               OpenAI (/chat/completions)
             </option>
-            <option value="anthropic-messages" className="bg-[#141312]">
+            <option value="anthropic-messages">
               Anthropic (/messages)
             </option>
           </select>
         </label>
       </div>
 
-      <label className="block space-y-1 text-[11px] text-[#9c9891]">
+      <label className="block space-y-1 text-[11px] text-[var(--hc-text-2)]">
         <span>{L("接口地址（Base URL，支持官方或任意中转/本地地址）", "Base URL (official, proxy, or local endpoint)")}</span>
         <input
           value={draft.baseUrl}
@@ -553,13 +553,13 @@ export function SubagentEndpointEditor({
 
       {/* API Key */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] text-[#9c9891]">
+        <div className="flex items-center justify-between text-[11px] text-[var(--hc-text-2)]">
           <span>{L("API 密钥", "API Key")}</span>
           {hasDedicatedKey && !draft.clearApiKey && (
             <button
               type="button"
               onClick={() => onChange({ apiKey: "", clearApiKey: true })}
-              className="inline-flex items-center gap-1 text-[10.5px] text-[#e07d78] hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 text-[10.5px] text-[var(--hc-fail-text)] hover:underline cursor-pointer"
             >
               <Trash2 className="h-3 w-3" />
               {L("清除独立密钥（改用提供商共享密钥）", "Clear dedicated key (use provider key)")}
@@ -583,11 +583,11 @@ export function SubagentEndpointEditor({
         />
 
         {isOllama ? (
-          <div className="text-[11px] text-[#77c991]">
+          <div className="text-[11px] text-[var(--hc-ok-text)]">
             本地 Ollama 接口无需 API 密钥，保存后即可直接对话。
           </div>
         ) : effectiveReady ? (
-          <div className="text-[11px] text-[#77c991]">
+          <div className="text-[11px] text-[var(--hc-ok-text)]">
             {draft.apiKey.trim()
               ? "已输入新密钥，点击「保存」后立即写入内存生效（不落明文盘）。"
               : hasDedicatedKey && !draft.clearApiKey
@@ -597,30 +597,30 @@ export function SubagentEndpointEditor({
                   : `已自动复用「${draft.provider}」提供商密钥，可直接留空使用（也可在此输入专用密钥单独覆盖）。`}
           </div>
         ) : (
-          <div className="text-[11px] text-[#dfb16f]">
+          <div className="text-[11px] text-[var(--hc-warn-text)]">
             未检测到环境变量{envVars.length > 0 ? `（${envVars.join(" / ")}）` : ""}，也未配置「{draft.provider}」提供商密钥。请填写 API 密钥即可立即启用。
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
           {showSyncProviderToggle && !isOllama && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8b4ad] cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--hc-text-2)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={draft.syncProviderKey}
                 onChange={(e) => onChange({ syncProviderKey: e.target.checked })}
-                className="h-3.5 w-3.5 accent-[#d89b60]"
+                className="h-3.5 w-3.5 accent-[var(--hc-accent)]"
               />
               <span>同时共享给使用「{draft.provider || "此提供商"}」的其他 Subagent</span>
             </label>
           )}
           {isTauriDesktop() && !isOllama && (
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#b8b4ad] cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--hc-text-2)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={draft.storeInKeychain}
                 onChange={(e) => onChange({ storeInKeychain: e.target.checked })}
-                className="h-3.5 w-3.5 accent-[#d89b60]"
+                className="h-3.5 w-3.5 accent-[var(--hc-accent)]"
               />
               <span>加密存入系统钥匙串（重启自动恢复）</span>
             </label>
@@ -629,9 +629,9 @@ export function SubagentEndpointEditor({
       </div>
 
       {/* Model selection + Discover + Add model */}
-      <div className="space-y-2 border-t border-[#22201f] pt-3">
+      <div className="space-y-2 border-t border-[var(--hc-border)] pt-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11.5px] font-medium text-[#dcd9d3]">{L("模型", "Model")}</span>
+          <span className="text-[11.5px] font-medium text-[var(--hc-text)]">{L("模型", "Model")}</span>
           <div className="flex items-center gap-1.5">
             <Button size="xs" variant="secondary" onClick={handleDiscover} disabled={discovering}>
               {discovering ? (
@@ -674,9 +674,9 @@ export function SubagentEndpointEditor({
           </div>
         )}
 
-        <div className="rounded-[5px] border border-dashed border-[#2b2927] bg-[#0c0b0b] p-2">
+        <div className="rounded-[9px] border border-dashed border-[var(--hc-border-strong)] bg-[var(--hc-surface)] p-2">
           {availableModels.length === 0 ? (
-            <div className="py-1.5 text-center text-[11px] text-[#66635e]">
+            <div className="py-1.5 text-center text-[11px] text-[var(--hc-text-3)]">
               点击「获取可用模型」拉取接口列表，或点击「+ 添加模型」直接输入模型 ID
             </div>
           ) : (
@@ -689,10 +689,10 @@ export function SubagentEndpointEditor({
                     type="button"
                     onClick={() => onChange({ modelId: m })}
                     className={cn(
-                      "rounded-[4px] border px-2 py-0.5 font-mono-code text-[10.5px] transition-colors cursor-pointer",
+                      "rounded-[6px] border px-2 py-0.5 font-mono-code text-[10.5px] transition-colors cursor-pointer",
                       selected
-                        ? "border-[#d89b60] bg-[#d89b60]/18 text-[#f2d0ab]"
-                        : "border-[#262423] bg-[#151413] text-[#a9a59e] hover:border-[#3d3936] hover:text-[#eceae6]",
+                        ? "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] font-medium text-[var(--hc-accent-text)]"
+                        : "border-[var(--hc-border)] bg-[var(--hc-tray)] text-[var(--hc-text-2)] hover:border-[var(--hc-border-strong)] hover:text-[var(--hc-text)]",
                     )}
                   >
                     {m}
@@ -704,13 +704,13 @@ export function SubagentEndpointEditor({
         </div>
 
         {discoverNote && (
-          <div className="text-[11px] text-[#9c9891]">{discoverNote}</div>
+          <div className="text-[11px] text-[var(--hc-text-2)]">{discoverNote}</div>
         )}
       </div>
 
       {showThinkingLevel && (
-        <div className="border-t border-[#22201f] pt-2.5">
-          <label className="block space-y-1 text-[11px] text-[#9c9891]">
+        <div className="border-t border-[var(--hc-border)] pt-2.5">
+          <label className="block space-y-1 text-[11px] text-[var(--hc-text-2)]">
             <span>Pi 思考深度（thinkingLevel）</span>
             <select
               value={draft.thinkingLevel}
@@ -718,7 +718,7 @@ export function SubagentEndpointEditor({
               className={inputCls}
             >
               {THINKING_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value} className="bg-[#141312]">
+                <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
               ))}
@@ -730,10 +730,10 @@ export function SubagentEndpointEditor({
       {testResult && (
         <div
           className={cn(
-            "flex items-start gap-2 rounded-[4px] border px-2.5 py-2 text-[11.5px]",
+            "flex items-start gap-2 rounded-[8px] border px-2.5 py-2 text-[11.5px]",
             testResult.ok
-              ? "border-[#63b97f]/30 bg-[#63b97f]/10 text-[#77c991]"
-              : "border-[#d66560]/30 bg-[#d66560]/10 text-[#e07d78]",
+              ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
+              : "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
           )}
         >
           {testResult.ok ? (
@@ -748,20 +748,20 @@ export function SubagentEndpointEditor({
       {concResult && (
         <div
           className={cn(
-            "space-y-2 rounded-[5px] border px-3 py-2.5 text-[11px]",
+            "space-y-2 rounded-[10px] border px-3 py-2.5 text-[11px]",
             concResult.ok
-              ? "border-[#d89b60]/35 bg-[#161412]"
-              : "border-[#d66560]/35 bg-[#d66560]/[0.07]",
+              ? "border-[var(--hc-accent-border)] bg-[var(--hc-surface)]"
+              : "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)]",
           )}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-medium text-[#f0eee9]">
-              <Gauge className="h-3.5 w-3.5 text-[#d89b60]" />
+            <div className="flex items-center gap-1.5 font-medium text-[var(--hc-text)]">
+              <Gauge className="h-3.5 w-3.5 text-[var(--hc-accent)]" />
               <span>
                 {L("API Key 并发实测结果", "API Key Concurrency Probe")} ({concResult.keyFingerprint})
               </span>
             </div>
-            <span className="font-mono-code text-[10px] text-[#8a867f]">
+            <span className="font-mono-code text-[10px] text-[var(--hc-text-3)]">
               {concResult.totalDurationMs}ms
             </span>
           </div>
@@ -776,12 +776,12 @@ export function SubagentEndpointEditor({
                     key={s.concurrency}
                     title={s.sampleError || `${s.succeeded}/${s.concurrency} OK, avg ${s.avgLatencyMs}ms`}
                     className={cn(
-                      "rounded-[4px] border px-2 py-1 font-mono-code text-[10px]",
+                      "rounded-[6px] border px-2 py-1 font-mono-code text-[10px]",
                       clean
-                        ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]"
+                        ? "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
                         : rl
-                          ? "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#f0d0a8]"
-                          : "border-[#d66560]/40 bg-[#d66560]/12 text-[#ee908b]",
+                          ? "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)]"
+                          : "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
                     )}
                   >
                     <span className="font-semibold">{s.concurrency}×</span>{" "}
@@ -789,9 +789,9 @@ export function SubagentEndpointEditor({
                       {s.succeeded}/{s.concurrency}
                     </span>
                     {rl ? (
-                      <span className="ml-1 text-[#ee908b]">{s.rateLimited}×429</span>
+                      <span className="ml-1 text-[var(--hc-fail-text)]">{s.rateLimited}×429</span>
                     ) : s.failed > 0 ? (
-                      <span className="ml-1 text-[#ee908b]">{s.failed}×ERR</span>
+                      <span className="ml-1 text-[var(--hc-fail-text)]">{s.failed}×ERR</span>
                     ) : (
                       <span className="ml-1 opacity-75">{s.avgLatencyMs}ms</span>
                     )}
@@ -801,7 +801,7 @@ export function SubagentEndpointEditor({
             </div>
           )}
 
-          <div className={cn("text-[11px]", concResult.ok ? "text-[#dcd9d3]" : "text-[#ee908b]")}>
+          <div className={cn("text-[11px]", concResult.ok ? "text-[var(--hc-text-2)]" : "text-[var(--hc-fail-text)]")}>
             {concResult.summary}
           </div>
 

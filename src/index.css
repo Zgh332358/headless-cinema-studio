@@ -1,24 +1,136 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  [data-theme="light"] {
+    color-scheme: light;
+
+    /* Scandinavian / Swiss Crisp Studio Light System (Video-Calibrated) */
+    --hc-bg: #ffffff;
+    --hc-sidebar: #f7f7f8;
+    --hc-surface: #ffffff;
+    --hc-surface-alt: #fafafa;
+    --hc-tray: #f4f4f6;
+    --hc-hover: #efeff2;
+    --hc-active: #eceef2;
+    --hc-input-bg: #ffffff;
+    --hc-code-bg: #f6f6f8;
+
+    --hc-border: rgba(17, 17, 19, 0.075);
+    --hc-border-strong: rgba(17, 17, 19, 0.13);
+    --hc-tree-line: rgba(17, 17, 19, 0.10);
+
+    --hc-text: #111113;
+    --hc-text-2: #5c5e66;
+    --hc-text-3: #8e919b;
+    --hc-ink-inv: #ffffff;
+
+    /* Surgical Semantic Accents — Monochrome-First with Jewel Highlights */
+    --hc-accent: #f97316;
+    --hc-accent-text: #c2410c;
+    --hc-accent-soft: rgba(249, 115, 22, 0.10);
+    --hc-accent-border: rgba(249, 115, 22, 0.34);
+
+    --hc-ok: #16a34a;
+    --hc-ok-text: #15803d;
+    --hc-ok-soft: #ecfdf3;
+    --hc-ok-border: rgba(22, 163, 74, 0.24);
+
+    --hc-warn: #d97706;
+    --hc-warn-text: #b45309;
+    --hc-warn-soft: #fffbeb;
+    --hc-warn-border: rgba(217, 119, 6, 0.28);
+
+    --hc-fail: #dc2626;
+    --hc-fail-text: #b91c1c;
+    --hc-fail-soft: #fef2f2;
+    --hc-fail-border: rgba(220, 38, 38, 0.24);
+
+    --hc-info: #2563eb;
+    --hc-info-soft: #eff6ff;
+
+    /* Active-Only Live Illumination Tokens */
+    --hc-active-wave-bg: #fff8f3;
+    --hc-active-wave-border: rgba(249, 115, 22, 0.44);
+    --hc-active-wave-ring: 0 0 0 3px rgba(249, 115, 22, 0.09);
+
+    /* Dot-Matrix Micro-Viz Tokens */
+    --hc-dot-idle: #e6e7ec;
+    --hc-dot-subtle: #d5d7df;
+    --hc-dot-done: #22c55e;
+    --hc-dot-active: #f97316;
+    --hc-dot-fail: #ef4444;
+
+    /* Tactile Optical Elevation */
+    --hc-card-shadow: 0 1px 2px rgba(17, 17, 19, 0.04), 0 4px 12px rgba(17, 17, 19, 0.025);
+    --hc-pill-shadow: 0 1px 2px rgba(17, 17, 19, 0.06), 0 0 0 0.5px rgba(17, 17, 19, 0.05);
+    --hc-popover-shadow: 0 16px 40px rgba(17, 17, 19, 0.12), 0 2px 6px rgba(17, 17, 19, 0.06);
+
+    --hc-scroll-thumb: rgba(17, 17, 19, 0.14);
+    --hc-scroll-thumb-hover: rgba(17, 17, 19, 0.24);
+  }
+
+  [data-theme="dark"] {
     color-scheme: dark;
-    /* OpenCode / Pi / dsh-Go Warm Matte Obsidian System */
-    --hc-bg: #0d0c0c;
-    --hc-rail: #121111;
-    --hc-surface: #171615;
-    --hc-elevated: #1e1c1b;
-    --hc-border: #242221;
-    --hc-border-strong: #363331;
 
-    --hc-text: #eceae6;
-    --hc-text-secondary: #9c9891;
-    --hc-text-muted: #65625d;
+    --hc-bg: #111113;
+    --hc-sidebar: #151518;
+    --hc-surface: #1a1a1e;
+    --hc-surface-alt: #161619;
+    --hc-tray: #151518;
+    --hc-hover: #212126;
+    --hc-active: #25252b;
+    --hc-input-bg: #121215;
+    --hc-code-bg: #0c0c0e;
 
-    --hc-accent: #d89b60;
-    --hc-ok: #63b97f;
-    --hc-warn: #d49e54;
-    --hc-fail: #d66560;
+    --hc-border: rgba(255, 255, 255, 0.075);
+    --hc-border-strong: rgba(255, 255, 255, 0.14);
+    --hc-tree-line: rgba(255, 255, 255, 0.11);
+
+    --hc-text: #f3f3f5;
+    --hc-text-2: #a1a3ad;
+    --hc-text-3: #6e707a;
+    --hc-ink-inv: #111113;
+
+    --hc-accent: #fb923c;
+    --hc-accent-text: #fdba74;
+    --hc-accent-soft: rgba(251, 146, 60, 0.14);
+    --hc-accent-border: rgba(251, 146, 60, 0.38);
+
+    --hc-ok: #22c55e;
+    --hc-ok-text: #86efac;
+    --hc-ok-soft: rgba(34, 197, 94, 0.13);
+    --hc-ok-border: rgba(34, 197, 94, 0.28);
+
+    --hc-warn: #f59e0b;
+    --hc-warn-text: #fcd34d;
+    --hc-warn-soft: rgba(245, 158, 11, 0.13);
+    --hc-warn-border: rgba(245, 158, 11, 0.30);
+
+    --hc-fail: #ef4444;
+    --hc-fail-text: #fca5a5;
+    --hc-fail-soft: rgba(239, 68, 68, 0.14);
+    --hc-fail-border: rgba(239, 68, 68, 0.30);
+
+    --hc-info: #60a5fa;
+    --hc-info-soft: rgba(59, 130, 246, 0.15);
+
+    --hc-active-wave-bg: rgba(249, 115, 22, 0.08);
+    --hc-active-wave-border: rgba(251, 146, 60, 0.48);
+    --hc-active-wave-ring: 0 0 0 3px rgba(251, 146, 60, 0.12);
+
+    --hc-dot-idle: #26262c;
+    --hc-dot-subtle: #34343c;
+    --hc-dot-done: #22c55e;
+    --hc-dot-active: #fb923c;
+    --hc-dot-fail: #f87171;
+
+    --hc-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.22);
+    --hc-pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+    --hc-popover-shadow: 0 20px 52px rgba(0, 0, 0, 0.72), 0 1px 3px rgba(0, 0, 0, 0.5);
+
+    --hc-scroll-thumb: rgba(255, 255, 255, 0.13);
+    --hc-scroll-thumb-hover: rgba(255, 255, 255, 0.24);
   }
 
   html,
@@ -28,7 +140,7 @@
     overflow: hidden;
     background-color: var(--hc-bg);
     color: var(--hc-text);
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -36,12 +148,12 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: #2b2927 transparent;
+    scrollbar-color: var(--hc-scroll-thumb) transparent;
   }
 
   *::-webkit-scrollbar {
-    width: 5px;
-    height: 5px;
+    width: 6px;
+    height: 6px;
   }
 
   *::-webkit-scrollbar-track {
@@ -49,12 +161,12 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: #2b2927;
-    border-radius: 2px;
+    background-color: var(--hc-scroll-thumb);
+    border-radius: 999px;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: #423e3b;
+    background-color: var(--hc-scroll-thumb-hover);
   }
 }
 
@@ -67,24 +179,39 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Editorial Dark Markdown (OpenCode / Pi Console Prose) */
+@keyframes hc-dot-breathe {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+.hc-dot-pulse {
+  animation: hc-dot-breathe 1.5s ease-in-out infinite;
+}
+
+/* Crisp Editorial Markdown Prose (Light & Dark Adaptive) */
 .md-prose {
   font-size: 13px;
   line-height: 1.68;
-  color: #dcd9d3;
+  color: var(--hc-text);
 }
 .md-prose h1,
 .md-prose h2,
 .md-prose h3,
 .md-prose h4 {
-  color: #f2f0ec;
+  color: var(--hc-text);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   margin-top: 1em;
   margin-bottom: 0.45em;
 }
 .md-prose h1 { font-size: 1.12rem; }
-.md-prose h2 { font-size: 0.98rem; border-bottom: 1px solid #242221; padding-bottom: 4px; }
+.md-prose h2 { font-size: 0.98rem; border-bottom: 1px solid var(--hc-border); padding-bottom: 4px; }
 .md-prose h3 { font-size: 0.9rem; }
 .md-prose p { margin: 0.45em 0; }
 .md-prose ul,
@@ -92,21 +219,21 @@
 .md-prose ul { list-style-type: disc; }
 .md-prose ol { list-style-type: decimal; }
 .md-prose li { margin: 0.22em 0; }
-.md-prose strong { color: #f5f3ef; font-weight: 600; }
+.md-prose strong { color: var(--hc-text); font-weight: 600; }
 .md-prose code {
   font-family: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, monospace;
   font-size: 0.84em;
-  background: #1a1817;
-  border: 1px solid #292625;
+  background: var(--hc-tray);
+  border: 1px solid var(--hc-border);
   padding: 1px 5px;
-  border-radius: 3px;
-  color: #e4b584;
+  border-radius: 5px;
+  color: var(--hc-accent-text);
 }
 .md-prose pre {
-  background: #0a0909;
-  border: 1px solid #242221;
-  border-radius: 5px;
-  padding: 10px 12px;
+  background: var(--hc-code-bg);
+  border: 1px solid var(--hc-border);
+  border-radius: 10px;
+  padding: 11px 13px;
   overflow-x: auto;
   margin: 0.65em 0;
 }
@@ -114,7 +241,7 @@
   background: transparent;
   border: none;
   padding: 0;
-  color: #d6d3cd;
+  color: var(--hc-text);
 }
 .md-prose table {
   width: 100%;
@@ -124,18 +251,18 @@
 }
 .md-prose th,
 .md-prose td {
-  border: 1px solid #242221;
-  padding: 6px 9px;
+  border: 1px solid var(--hc-border);
+  padding: 7px 10px;
   text-align: left;
 }
 .md-prose th {
-  background: #151413;
-  color: #eceae6;
+  background: var(--hc-tray);
+  color: var(--hc-text);
   font-weight: 600;
 }
 .md-prose blockquote {
-  border-left: 2px solid #d89b60;
-  padding-left: 10px;
-  color: #9c9891;
+  border-left: 2px solid var(--hc-accent);
+  padding-left: 11px;
+  color: var(--hc-text-2);
   margin: 0.55em 0;
 }

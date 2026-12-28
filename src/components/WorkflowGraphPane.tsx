@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Circle,
   Clock,
+  Film,
   Gauge,
   Layers,
   Minus,
@@ -22,10 +23,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../lib/i18n";
-import { cn, fmtTime, STATUS_DOT_CLASS } from "../lib/utils";
+import { cn, fmtTime } from "../lib/utils";
 import type {
   A2ATaskState,
   CrewPresetId,
+  PipelineJobSnapshot,
+  PipelineTaskId,
   ProjectSnapshot,
   WorkflowGraphSnapshot,
   WorkflowNode,
@@ -36,6 +39,7 @@ import { Badge, Button } from "./ui/primitives";
 interface WorkflowGraphPaneProps {
   workflow: WorkflowGraphSnapshot | null;
   project: ProjectSnapshot | null;
+  pipelineJobs: PipelineJobSnapshot[];
   activeBotId: string;
   onSelectBot: (botId: string) => void;
   onConfigureBot: (botId: string) => void;
@@ -48,13 +52,62 @@ interface WorkflowGraphPaneProps {
 }
 
 const A2A_STATE_STYLE: Record<A2ATaskState, { label: string; cls: string }> = {
-  submitted: { label: "SUBMITTED", cls: "border-[#33302d] bg-[#191817] text-[#9c9891]" },
-  working: { label: "WORKING", cls: "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#e4b584]" },
-  "input-required": { label: "REWORK", cls: "border-[#d49e54]/40 bg-[#d49e54]/12 text-[#dfb16f]" },
-  completed: { label: "DONE", cls: "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]" },
-  failed: { label: "FAIL", cls: "border-[#d66560]/40 bg-[#d66560]/12 text-[#e07d78]" },
-  rejected: { label: "BLOCKED", cls: "border-[#d66560]/45 bg-[#d66560]/15 text-[#ee908b]" },
+  submitted: {
+    label: "SUBMITTED",
+    cls: "border-[var(--hc-border)] bg-[var(--hc-tray)] text-[var(--hc-text-2)]",
+  },
+  working: {
+    label: "WORKING",
+    cls: "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)]",
+  },
+  "input-required": {
+    label: "REWORK",
+    cls: "border-[var(--hc-warn-border)] bg-[var(--hc-warn-soft)] text-[var(--hc-warn-text)]",
+  },
+  completed: {
+    label: "DONE",
+    cls: "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]",
+  },
+  failed: {
+    label: "FAIL",
+    cls: "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
+  },
+  rejected: {
+    label: "BLOCKED",
+    cls: "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
+  },
 };
+
+const WAVE_SHORT_LABELS: Record<number, { zh: string; en: string }> = {
+  0: { zh: "剧本开发", en: "Script" },
+  1: { zh: "导演定标", en: "Direct" },
+  2: { zh: "主体骨架", en: "Core 3D" },
+  3: { zh: "置景视听", en: "Dress" },
+  4: { zh: "总装审片", en: "Review" },
+  5: { zh: "放行交付", en: "Deliver" },
+};
+
+function mapPipelineTaskToWave(taskId: PipelineTaskId): number {
+  switch (taskId) {
+    case "doctor":
+    case "greybox":
+    case "greybox_previs":
+      return 1;
+    case "check_area":
+    case "clash":
+      return 2;
+    case "audio_check":
+      return 3;
+    case "freeze":
+    case "batch_test":
+    case "batch_run":
+    case "develop":
+    case "encode":
+      return 5;
+    default:
+      return 5;
+  }
+}
 
 /** Filter out noisy idle boilerplate so only genuine live activity shows on cards. */
 function cleanLiveActivity(text?: string | null): string | null {
@@ -81,33 +134,106 @@ function fmtElapsed(startedAt: number | null | undefined, nowMs: number): string
 }
 
 function nodeSignalDot(node: WorkflowNode): string {
-  if (node.status === "working") return "bg-[#d89b60] animate-pulse";
-  if (node.gateStatus === "FAIL" || node.status === "blocked" || node.status === "error") {
-    return "bg-[#d66560]";
+  if (node.status === "working") {
+    return "bg-[var(--hc-accent)] shadow-[0_0_0_3px_var(--hc-accent-soft)] animate-pulse";
   }
-  if (node.gateStatus === "WARN") return "bg-[#d49e54]";
-  if (node.gateStatus === "PASS") return "bg-[#63b97f]";
-  return STATUS_DOT_CLASS[node.status] || "bg-[#4f4c48]";
+  if (node.gateStatus === "FAIL" || node.status === "blocked" || node.status === "error") {
+    return "bg-[var(--hc-fail)]";
+  }
+  if (node.gateStatus === "WARN") return "bg-[var(--hc-warn)]";
+  if (node.gateStatus === "PASS") return "bg-[var(--hc-ok)]";
+  return "bg-[var(--hc-dot-subtle)]";
 }
 
-function waveBarColor(wave: WorkflowWaveInfo): string {
-  if (wave.status === "done" || wave.progressPct >= 100) return "bg-[#63b97f]";
-  if (wave.status === "blocked") return "bg-[#d66560]";
-  if (wave.workingCount > 0) return "bg-gradient-to-r from-[#c8884c] to-[#ebc18e]";
-  if (wave.progressPct > 0) return "bg-[#d89b60]/80";
-  return "bg-[#383532]";
+function waveBarColor(wave: WorkflowWaveInfo, isLive: boolean): string {
+  if (isLive) return "bg-[var(--hc-accent)]";
+  if (wave.status === "blocked") return "bg-[var(--hc-fail)]";
+  if (wave.status === "done" || wave.progressPct >= 100) return "bg-[var(--hc-ok)]";
+  if (wave.progressPct > 0) return "bg-[var(--hc-text-2)]";
+  return "bg-transparent";
 }
 
 /**
- * Real-Time Film Production Progress & Multi-Agent Workflow Monitor:
- * - Overall weighted production progress bar + 6-stage interactive W0–W5 mini progress matrix
- * - Overflow-safe live execution strip with tool indicator, ticking elapsed timer, and 1-click abort
- * - Every wave (W0–W5) shows a dedicated real-time progress bar, live step summary, artifact checks,
- *   and progressive-disclosure agent telemetry cards
+ * Video-Calibrated Dot-Matrix Micro-Visualizer (inspired by FinTrack's dot-matrix bar chart):
+ * Each wave renders a crisp 5-row × 4-column tactile dot grid:
+ * - Active / Running wave: vibrant coral-orange animated dots ("哪里在做事情亮那里")
+ * - Completed wave: calm emerald green dots
+ * - Blocked wave: crisp rose dots
+ * - Idle / 0% wave: quiet cool-gray neutral dots (never falsely glowing!)
+ */
+function WaveDotMatrix({
+  progressPct,
+  isLive,
+  isDone,
+  isBlocked,
+}: {
+  progressPct: number;
+  isLive: boolean;
+  isDone: boolean;
+  isBlocked: boolean;
+}) {
+  const rows = 5;
+  const cols = 4;
+  // Subtle organic column profile so the matrix feels rhythmic rather than robotic
+  const colHeights = [0.78, 1.0, 0.9, 0.68];
+
+  return (
+    <div className="flex items-end justify-center gap-[4px] py-1" aria-hidden="true">
+      {colHeights.map((mult, cIdx) => {
+        const effectivePct = isLive
+          ? Math.max(45, progressPct)
+          : isBlocked
+            ? Math.max(25, progressPct)
+            : progressPct;
+        const litRows = isDone
+          ? rows
+          : Math.round((Math.min(100, effectivePct) / 100) * rows * mult);
+
+        return (
+          <div key={cIdx} className="flex flex-col-reverse gap-[3.5px]">
+            {Array.from({ length: rows }).map((_, rIdx) => {
+              const isLit = rIdx < litRows;
+              let color = "var(--hc-dot-idle)";
+              if (isLit) {
+                if (isLive) color = "var(--hc-dot-active)";
+                else if (isBlocked) color = "var(--hc-dot-fail)";
+                else if (isDone) color = "var(--hc-dot-done)";
+                else color = "var(--hc-text-3)";
+              }
+              return (
+                <span
+                  key={rIdx}
+                  className={cn(
+                    "h-[4.5px] w-[4.5px] rounded-full transition-colors duration-300",
+                    isLit && isLive && "hc-dot-pulse",
+                  )}
+                  style={{
+                    backgroundColor: color,
+                    ...(isLit && isLive
+                      ? { animationDelay: `${(cIdx * 130 + rIdx * 90) % 900}ms` }
+                      : {}),
+                  }}
+                />
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Video-Calibrated Studio Production Status & Active-Only Workflow Monitor:
+ * - Strictly honors "哪里在做事情亮那里" — zero fake active glow when idle!
+ * - Hero Overview card with sculptural KPI + tactile dot-matrix 6-stage visualizer
+ * - Live Execution Spotlight appears ONLY while agents or pipeline jobs are actively running
+ * - Soft neutral wave trays (W0–W5) with nested crisp cards; only active waves illuminate & auto-expand
  */
 export function WorkflowGraphPane({
   workflow,
   project,
+  pipelineJobs,
   activeBotId,
   onSelectBot,
   onConfigureBot,
@@ -125,21 +251,37 @@ export function WorkflowGraphPane({
   const [bottomTab, setBottomTab] = useState<"feed" | "card">("feed");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  const runningPipelineJobs = useMemo(
+    () => pipelineJobs.filter((j) => j.status === "running"),
+    [pipelineJobs],
+  );
   const activeWorkingCount = workflow?.summary.activeWorkingBots.length || 0;
+  const totalLiveUnits = activeWorkingCount + runningPipelineJobs.length;
 
-  // Tick elapsed timer every 1s ONLY while at least one agent is actively running
+  // Tick elapsed timer every 1s ONLY while at least one agent or pipeline job is actively running
   useEffect(() => {
-    if (activeWorkingCount === 0) return;
+    if (totalLiveUnits === 0) return;
     setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [activeWorkingCount]);
+  }, [totalLiveUnits]);
 
   const nodesById = useMemo(() => {
     const map = new Map<string, WorkflowNode>();
     for (const n of workflow?.nodes || []) map.set(n.id, n);
     return map;
   }, [workflow]);
+
+  const runningJobsByWave = useMemo(() => {
+    const map = new Map<number, PipelineJobSnapshot[]>();
+    for (const job of runningPipelineJobs) {
+      const w = mapPipelineTaskToWave(job.taskId);
+      const list = map.get(w) || [];
+      list.push(job);
+      map.set(w, list);
+    }
+    return map;
+  }, [runningPipelineJobs]);
 
   const selectedNode = nodesById.get(activeBotId) || workflow?.nodes[0] || null;
 
@@ -156,7 +298,7 @@ export function WorkflowGraphPane({
 
   if (!workflow) {
     return (
-      <div className="flex h-full items-center justify-center font-mono-code text-xs text-[#6d6a65]">
+      <div className="flex h-full items-center justify-center font-mono-code text-xs text-[var(--hc-text-3)]">
         {L("正在加载多 Agent 协同视图...", "Loading multi-agent workflow...")}
       </div>
     );
@@ -172,18 +314,29 @@ export function WorkflowGraphPane({
   const overallPct = Math.max(0, Math.min(100, summary.overallProgressPct ?? 0));
   const visibleWaves = focusedWave === null ? waves : waves.filter((w) => w.wave === focusedWave);
 
-  const isWaveExpanded = (waveNum: number) => {
-    if (expandedWaves[waveNum] !== undefined) return expandedWaves[waveNum];
+  const isWaveLive = (wave: WorkflowWaveInfo) =>
+    wave.workingCount > 0 || (runningJobsByWave.get(wave.wave)?.length || 0) > 0;
+
+  // Strict Active-Only auto-expand: ONLY waves currently doing work auto-expand;
+  // idle waves stay calm & compact until clicked or filtered.
+  const isWaveExpanded = (wave: WorkflowWaveInfo) => {
+    if (expandedWaves[wave.wave] !== undefined) return expandedWaves[wave.wave];
     if (focusedWave !== null) return true;
-    const w = waves.find((x) => x.wave === waveNum);
-    return waveNum === summary.currentWave || waveNum === 5 || Boolean(w && w.workingCount > 0);
+    return isWaveLive(wave);
   };
 
-  const toggleWave = (waveNum: number) => {
-    setExpandedWaves((prev) => ({ ...prev, [waveNum]: !isWaveExpanded(waveNum) }));
+  const toggleWave = (wave: WorkflowWaveInfo) => {
+    setExpandedWaves((prev) => ({ ...prev, [wave.wave]: !isWaveExpanded(wave) }));
   };
 
   const formatWaveStep = (wave: WorkflowWaveInfo, wNodes: WorkflowNode[]): string => {
+    const waveJobs = runningJobsByWave.get(wave.wave) || [];
+    if (waveJobs.length > 0 && wave.workingCount === 0) {
+      return L(
+        `管线执行中：${waveJobs.map((j) => j.label).join("、")}`,
+        `Pipeline running: ${waveJobs.map((j) => j.label).join(", ")}`,
+      );
+    }
     if (lang === "zh") return wave.activeStepLabel || wave.subtitle;
     const working = wNodes.filter((n) => n.status === "working");
     if (working.length > 0) {
@@ -204,90 +357,151 @@ export function WorkflowGraphPane({
         : `Core artifacts ready (${wave.passedCount}/${wave.totalCount} gates passed)`;
     }
     if (wave.passedCount > 0) return `${wave.passedCount}/${wave.totalCount} gates passed`;
-    return "Waiting for upstream wave";
+    return "Standby · Waiting to start";
   };
 
-  const waveStatusPill = (wave: WorkflowWaveInfo) => {
-    if (wave.workingCount > 0) {
+  const waveStatusPill = (wave: WorkflowWaveInfo, live: boolean) => {
+    const waveJobsCount = runningJobsByWave.get(wave.wave)?.length || 0;
+    const activeTotal = wave.workingCount + waveJobsCount;
+    if (live) {
       return {
-        label: L(`执行中 · ${wave.workingCount}`, `Running · ${wave.workingCount}`),
-        cls: "border-[#d89b60]/45 bg-[#d89b60]/12 text-[#f0d0a8]",
+        label: L(`执行中 · ${activeTotal}`, `Running · ${activeTotal}`),
+        cls: "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)]",
+        pulse: true,
       };
     }
     if (wave.status === "blocked") {
       return {
         label: L(`阻塞 · ${wave.blockedCount}`, `Blocked · ${wave.blockedCount}`),
-        cls: "border-[#d66560]/40 bg-[#d66560]/12 text-[#e07d78]",
+        cls: "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
+        pulse: false,
       };
     }
     if (wave.status === "done" || wave.progressPct >= 100) {
       return {
         label: L("已完成", "Done"),
-        cls: "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]",
+        cls: "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]",
+        pulse: false,
       };
     }
-    if (wave.status === "active" || wave.progressPct > 0) {
+    if (wave.progressPct > 0) {
       return {
-        label: L("进行中", "In Progress"),
-        cls: "border-[#d89b60]/30 bg-[#d89b60]/[0.07] text-[#d89b60]",
+        label: L(`部分完成 · ${wave.progressPct}%`, `Partial · ${wave.progressPct}%`),
+        cls: "border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text-2)]",
+        pulse: false,
       };
     }
     return {
-      label: L("待开始", "Pending"),
-      cls: "border-[#2a2725] bg-[#161514] text-[#78746e]",
+      label: L("待开始", "Idle"),
+      cls: "border-transparent bg-transparent text-[var(--hc-text-3)]",
+      pulse: false,
     };
   };
 
   const visibleWorkingBots = showAllWorking
     ? summary.activeWorkingBots
-    : summary.activeWorkingBots.slice(0, 3);
+    : summary.activeWorkingBots.slice(0, 4);
   const hiddenWorkingCount = Math.max(0, summary.activeWorkingBots.length - visibleWorkingBots.length);
 
+  // Honest top-right hero status badge
+  const heroStatusBadge =
+    totalLiveUnits > 0
+      ? {
+          text: L(`执行中 · ${totalLiveUnits} 项活跃`, `Active · ${totalLiveUnits} running`),
+          cls: "border-[var(--hc-accent-border)] bg-[var(--hc-accent-soft)] text-[var(--hc-accent-text)]",
+          live: true,
+        }
+      : summary.blockedBots.length > 0
+        ? {
+            text: L(`需处理 · ${summary.blockedBots.length}`, `Attention · ${summary.blockedBots.length}`),
+            cls: "border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]",
+            live: false,
+          }
+        : overallPct >= 100
+          ? {
+              text: L("全部完成", "Completed"),
+              cls: "border-[var(--hc-ok-border)] bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]",
+              live: false,
+            }
+          : {
+              text: L("待命中 · 无活跃任务", "Standby · Idle"),
+              cls: "border-[var(--hc-border)] bg-[var(--hc-tray)] text-[var(--hc-text-2)]",
+              live: false,
+            };
+
   return (
-    <div className="space-y-3.5">
-      {/* 1. PRODUCTION TELEMETRY & OVERALL PROGRESS HERO CARD */}
-      <div className="space-y-3 rounded-[8px] border border-[#242221] bg-[#121111] p-3.5">
-        {/* Top Title + Percentage + Crew Switch */}
+    <div className="space-y-4">
+      {/* 1. HERO PRODUCTION OVERVIEW CARD (Video Balance Overview + Dot-Matrix Visualizer) */}
+      <section className="rounded-[14px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-4 shadow-[var(--hc-card-shadow)]">
+        {/* Card Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span
-              className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                activeWorkingCount > 0
-                  ? "bg-[#d89b60] animate-pulse"
-                  : summary.blockedBots.length > 0
-                    ? "bg-[#d66560]"
-                    : overallPct >= 100
-                      ? "bg-[#63b97f]"
-                      : "bg-[#78746e]",
-              )}
-            />
-            <span className="truncate text-[13px] font-semibold tracking-tight text-[#f0eee9]">
-              {summary.currentWaveCode} · {waveLabel(summary.currentWave, summary.currentWaveLabel)}
+          <div className="flex items-center gap-2">
+            <span className="flex h-[22px] w-[22px] items-center justify-center rounded-[6px] bg-[#f97316] text-white shadow-[0_1px_2px_rgba(249,115,22,0.3)]">
+              <Film className="h-3 w-3" />
             </span>
-            <span
-              className={cn(
-                "rounded-[4px] border px-1.5 py-[1px] font-mono-code text-[11px] font-semibold tabular-nums",
-                overallPct >= 100
-                  ? "border-[#63b97f]/35 bg-[#63b97f]/10 text-[#77c991]"
-                  : "border-[#d89b60]/35 bg-[#d89b60]/10 text-[#e4b584]",
-              )}
-            >
-              {overallPct}%
+            <span className="text-[13px] font-medium text-[var(--hc-text)]">
+              {L("制片状态总览", "Production overview")}
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {/* Director Dispatch Concurrency Stepper */}
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-[11px] font-medium",
+              heroStatusBadge.cls,
+            )}
+          >
+            {heroStatusBadge.live && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--hc-accent)] animate-pulse" />
+            )}
+            <span>{heroStatusBadge.text}</span>
+          </span>
+        </div>
+
+        {/* Sculptural KPI + Compact Crew Controls */}
+        <div className="mt-3.5 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div className="flex items-baseline gap-2.5">
+              <span className="text-[32px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-[var(--hc-text)]">
+                {overallPct}%
+              </span>
+              <span className="text-[12px] text-[var(--hc-text-3)]">
+                {L("总完成度", "Overall Progress")}
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+              <span className="tabular-nums">
+                {L("门禁", "Gates")}{" "}
+                <strong className="font-medium text-[var(--hc-text)]">
+                  {summary.passedGates}/{summary.totalGates}
+                </strong>
+              </span>
+              <span className="text-[var(--hc-border-strong)]">·</span>
+              <span className="tabular-nums">
+                {L("派活", "Dispatches")}{" "}
+                <strong className="font-medium text-[var(--hc-text)]">
+                  {summary.totalDispatches}
+                </strong>
+                {summary.reworkDispatches > 0 && (
+                  <span className="text-[var(--hc-warn-text)]">
+                    {" "}
+                    ({L("返工", "rework")} {summary.reworkDispatches})
+                  </span>
+                )}
+              </span>
+            </div>
+          </div>
+
+          {/* Crisp Compact Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <div
               title={L(
                 "总控并行派活并发上限（超出自动排队，防止触发 API 429）",
                 "Director max parallel sub-bot dispatches (excess tasks queue automatically)",
               )}
-              className="inline-flex items-center rounded-[5px] border border-[#282523] bg-[#0d0c0c] px-1 py-0.5 font-mono-code text-[10px] text-[#c7c3bc]"
+              className="inline-flex h-7 items-center rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-tray)] px-1.5 font-mono-code text-[10.5px] text-[var(--hc-text-2)]"
             >
-              <Gauge className="mr-1 h-3 w-3 text-[#d89b60]" />
-              <span className="mr-1 text-[#7c7872]">{L("并发", "Pool")}</span>
+              <Gauge className="mr-1 h-3 w-3 text-[var(--hc-text-3)]" />
+              <span className="mr-1">{L("并发", "Pool")}</span>
               <button
                 type="button"
                 disabled={(summary.concurrency?.maxConcurrentDispatches ?? 3) <= 1}
@@ -299,12 +513,12 @@ export function WorkflowGraphPane({
                     ),
                   })
                 }
-                className="rounded-[3px] p-0.5 text-[#8a867f] hover:bg-[#1f1d1c] hover:text-[#eceae6] disabled:opacity-30 cursor-pointer"
+                className="rounded-[5px] p-0.5 text-[var(--hc-text-2)] hover:bg-[var(--hc-surface)] hover:text-[var(--hc-text)] disabled:opacity-30 cursor-pointer"
                 aria-label="decrease concurrency"
               >
                 <Minus className="h-2.5 w-2.5" />
               </button>
-              <span className="min-w-[16px] text-center font-semibold tabular-nums text-[#f0d0a8]">
+              <span className="min-w-[18px] text-center font-semibold tabular-nums text-[var(--hc-text)]">
                 {summary.concurrency?.maxConcurrentDispatches ?? 3}
               </span>
               <button
@@ -318,268 +532,288 @@ export function WorkflowGraphPane({
                     ),
                   })
                 }
-                className="rounded-[3px] p-0.5 text-[#8a867f] hover:bg-[#1f1d1c] hover:text-[#eceae6] disabled:opacity-30 cursor-pointer"
+                className="rounded-[5px] p-0.5 text-[var(--hc-text-2)] hover:bg-[var(--hc-surface)] hover:text-[var(--hc-text)] disabled:opacity-30 cursor-pointer"
                 aria-label="increase concurrency"
               >
                 <Plus className="h-2.5 w-2.5" />
               </button>
             </div>
 
-            <div className="inline-flex rounded-[5px] border border-[#282523] bg-[#0d0c0c] p-0.5 font-mono-code text-[10px]">
+            <div className="inline-flex h-7 items-center rounded-[8px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-0.5 text-[10.5px]">
               <button
                 type="button"
                 onClick={() => void onSwitchPreset("cinema-22")}
                 className={cn(
-                  "rounded-[3px] px-2 py-0.5 transition-colors cursor-pointer",
+                  "h-full rounded-[6px] px-2 font-medium transition-all cursor-pointer",
                   workflow.preset === "cinema-22"
-                    ? "bg-[#232120] text-[#eceae6]"
-                    : "text-[#78746e] hover:text-[#c7c3bc]",
+                    ? "bg-[var(--hc-surface)] text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
+                    : "text-[var(--hc-text-3)] hover:text-[var(--hc-text)]",
                 )}
               >
-                {L("22人", "22-Agent")}
+                {L("22人", "22")}
               </button>
               <button
                 type="button"
                 onClick={() => void onSwitchPreset("compact-7")}
                 className={cn(
-                  "rounded-[3px] px-2 py-0.5 transition-colors cursor-pointer",
+                  "h-full rounded-[6px] px-2 font-medium transition-all cursor-pointer",
                   workflow.preset === "compact-7"
-                    ? "bg-[#232120] text-[#eceae6]"
-                    : "text-[#78746e] hover:text-[#c7c3bc]",
+                    ? "bg-[var(--hc-surface)] text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
+                    : "text-[var(--hc-text-3)] hover:text-[var(--hc-text)]",
                 )}
               >
-                {L("7人", "7-Agent")}
+                {L("7人", "7")}
               </button>
             </div>
+
             {onSyncRosterAreas && (
-              <button
-                type="button"
+              <Button
+                size="xs"
+                variant="secondary"
+                className="h-7"
                 onClick={() => void onSyncRosterAreas()}
-                title={L("按当前项目 config.json['scene_areas'] 自动同步建景剧组、写路径白名单与完工门禁", "Sync builder bots, write fences, and completion gates to config.json['scene_areas']")}
-                className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-[#282523] bg-[#0d0c0c] px-2 font-mono-code text-[10px] text-[#c7c3bc] transition-colors hover:border-[#d89b60]/50 hover:text-[#eceae6] cursor-pointer"
+                title={L(
+                  "按当前项目 config.json['scene_areas'] 自动同步建景剧组、写路径白名单与完工门禁",
+                  "Sync builder bots, write fences, and completion gates to config.json['scene_areas']",
+                )}
               >
-                {L("同步区域", "Sync Areas")}
-              </button>
+                {L("同步区域", "Sync")}
+              </Button>
             )}
+
             <Button
               size="icon"
-              variant="ghost"
+              variant="secondary"
               onClick={onRefreshState}
               title={L("刷新状态", "Refresh")}
-              className="h-6 w-6"
+              className="h-7 w-7"
             >
-              <RefreshCw className="h-3 w-3" />
+              <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
 
-        {/* Continuous Overall Progress Bar + Telemetry Strip */}
-        <div className="space-y-1.5">
-          <div className="h-[6px] w-full overflow-hidden rounded-full bg-[#1d1b1a]">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all duration-500",
-                overallPct >= 100
-                  ? "bg-[#63b97f]"
-                  : activeWorkingCount > 0
-                    ? "bg-gradient-to-r from-[#c8884c] via-[#e4b584] to-[#d89b60]"
-                    : "bg-[#d89b60]",
-              )}
-              style={{ width: `${Math.max(overallPct > 0 ? 2 : 0, overallPct)}%` }}
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-[10.5px] text-[#7c7872]">
-            <div className="flex flex-wrap items-center gap-3">
-              <span>
-                {L("总门禁", "Gates")}{" "}
-                <span
-                  className={cn(
-                    "tabular-nums",
-                    summary.passedGates === summary.totalGates && summary.totalGates > 0
-                      ? "text-[#77c991]"
-                      : "text-[#dcd9d3]",
-                  )}
-                >
-                  {summary.passedGates}/{summary.totalGates}
-                </span>
-              </span>
-              <span>
-                {L("派活", "Dispatches")}{" "}
-                <span className="tabular-nums text-[#dcd9d3]">{summary.totalDispatches}</span>
-                {summary.reworkDispatches > 0 && (
-                  <span className="text-[#dfb16f]">
-                    {" "}
-                    · {L("返工", "Rework")} {summary.reworkDispatches}
-                  </span>
-                )}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              {activeWorkingCount > 0 ? (
-                <span className="inline-flex items-center gap-1 text-[#e4b584]">
-                  <Activity className="h-3 w-3 animate-pulse" />
-                  {L(`${activeWorkingCount} 个角色运行中`, `${activeWorkingCount} active`)}
-                  {(summary.concurrency?.queuedDispatches ?? 0) > 0 && (
-                    <span className="ml-1 rounded-[3px] bg-[#d89b60]/15 px-1 text-[#f0d0a8]">
-                      {L(
-                        `排队 ${summary.concurrency!.queuedDispatches}`,
-                        `Queued ${summary.concurrency!.queuedDispatches}`,
-                      )}
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-[#66635e]">{L("当前空闲待命", "All idle")}</span>
-              )}
-              {focusedWave !== null && (
-                <button
-                  type="button"
-                  onClick={() => setFocusedWave(null)}
-                  className="text-[#d89b60] hover:underline cursor-pointer"
-                >
-                  {L("显示全部", "Show all")}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* 6-Stage Mini Progress Matrix (W0–W5, each with live % and mini progress bar) */}
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-          {waves.map((w) => {
-            const isCurrent = w.wave === summary.currentWave;
-            const isFiltered = focusedWave === w.wave;
-            return (
+        {/* Signature Video Dot-Matrix 6-Stage Activity Visualizer (W0–W5) */}
+        <div className="mt-4 border-t border-[var(--hc-border)] pt-3.5">
+          <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--hc-text-3)]">
+            <span>
+              {totalLiveUnits > 0
+                ? L("亮橙色为当前实时执行阶段 · 点击可聚焦筛选", "Lit orange = live active stage · Click to filter")
+                : L("各阶段实时点阵状态（有任务执行时自动点亮对应阶段）", "Per-stage dot-matrix status (illuminates automatically where work runs)")}
+            </span>
+            {focusedWave !== null && (
               <button
-                key={w.wave}
                 type="button"
-                onClick={() => setFocusedWave((curr) => (curr === w.wave ? null : w.wave))}
-                title={`${w.code} ${waveLabel(w.wave, w.label)} (${w.progressPct}%) · ${w.subtitle}`}
-                className={cn(
-                  "flex flex-col gap-1 rounded-[5px] border px-2 py-1.5 text-left transition-colors cursor-pointer",
-                  isFiltered
-                    ? "border-[#d89b60] bg-[#d89b60]/14"
-                    : isCurrent
-                      ? "border-[#d89b60]/45 bg-[#1a1816]"
-                      : w.status === "done"
-                        ? "border-[#232120] bg-[#0f100f] hover:border-[#343230]"
-                        : "border-[#1f1d1c] bg-[#0e0d0d] hover:border-[#302d2b]",
-                )}
+                onClick={() => setFocusedWave(null)}
+                className="font-medium text-[var(--hc-accent-text)] hover:underline cursor-pointer"
               >
-                <div className="flex w-full items-center justify-between gap-1 font-mono-code text-[10px]">
-                  <span
-                    className={cn(
-                      "font-semibold",
-                      w.workingCount > 0 || isCurrent
-                        ? "text-[#d89b60]"
-                        : w.status === "done"
-                          ? "text-[#77c991]"
-                          : w.status === "blocked"
-                            ? "text-[#e07d78]"
-                            : "text-[#78746e]",
-                    )}
-                  >
-                    {w.code}
-                  </span>
-                  <span
-                    className={cn(
-                      "tabular-nums text-[9.5px]",
-                      w.progressPct >= 100
-                        ? "text-[#77c991]"
-                        : w.workingCount > 0
-                          ? "text-[#f0d0a8]"
-                          : "text-[#8a867f]",
-                    )}
-                  >
-                    {w.progressPct}%
-                  </span>
-                </div>
-                <span className="w-full truncate text-[10.5px] text-[#c7c3bc]">
-                  {waveLabel(w.wave, w.label)}
-                </span>
-                <div className="h-[3px] w-full overflow-hidden rounded-full bg-[#1e1c1b]">
-                  <div
-                    className={cn("h-full rounded-full transition-all duration-500", waveBarColor(w))}
-                    style={{ width: `${Math.max(w.progressPct > 0 ? 6 : 0, w.progressPct)}%` }}
-                  />
-                </div>
+                {L("显示全部阶段", "Show all stages")}
               </button>
-            );
-          })}
-        </div>
+            )}
+          </div>
 
-        {/* Live Running Agents Panel (Clean compact rows with tool badge, ticking timer & 1-click stop) */}
-        {summary.activeWorkingBots.length > 0 && (
-          <div className="space-y-1.5 border-t border-[#1e1c1b] pt-2.5">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            {waves.map((w) => {
+              const live = isWaveLive(w);
+              const done = !live && (w.status === "done" || w.progressPct >= 100);
+              const blocked = !live && w.status === "blocked";
+              const isFiltered = focusedWave === w.wave;
+
+              return (
+                <button
+                  key={w.wave}
+                  type="button"
+                  onClick={() => setFocusedWave((curr) => (curr === w.wave ? null : w.wave))}
+                  title={`${w.code} ${waveLabel(w.wave, w.label)} (${w.progressPct}%) · ${w.subtitle}`}
+                  className={cn(
+                    "group flex flex-col items-center rounded-[10px] border px-2 py-2 text-center transition-all cursor-pointer",
+                    live
+                      ? "border-[var(--hc-active-wave-border)] bg-[var(--hc-active-wave-bg)] shadow-[var(--hc-active-wave-ring)]"
+                      : isFiltered
+                        ? "border-[var(--hc-text)] bg-[var(--hc-tray)]"
+                        : "border-[var(--hc-border)] bg-[var(--hc-surface-alt)] hover:border-[var(--hc-border-strong)] hover:bg-[var(--hc-hover)]",
+                  )}
+                >
+                  <WaveDotMatrix
+                    progressPct={w.progressPct}
+                    isLive={live}
+                    isDone={done}
+                    isBlocked={blocked}
+                  />
+
+                  <div className="mt-1.5 flex items-center gap-1 font-mono-code text-[10px]">
+                    <span
+                      className={cn(
+                        "font-semibold",
+                        live
+                          ? "text-[var(--hc-accent-text)]"
+                          : done
+                            ? "text-[var(--hc-ok-text)]"
+                            : blocked
+                              ? "text-[var(--hc-fail-text)]"
+                              : "text-[var(--hc-text-3)]",
+                      )}
+                    >
+                      {w.code}
+                    </span>
+                    <span
+                      className={cn(
+                        "tabular-nums",
+                        live
+                          ? "font-semibold text-[var(--hc-accent-text)]"
+                          : done
+                            ? "text-[var(--hc-ok-text)]"
+                            : "text-[var(--hc-text-3)]",
+                      )}
+                    >
+                      {w.progressPct}%
+                    </span>
+                  </div>
+
+                  <span
+                    className={cn(
+                      "mt-0.5 w-full truncate text-[10.5px]",
+                      live
+                        ? "font-medium text-[var(--hc-text)]"
+                        : "text-[var(--hc-text-2)]",
+                    )}
+                  >
+                    {WAVE_SHORT_LABELS[w.wave]
+                      ? L(WAVE_SHORT_LABELS[w.wave].zh, WAVE_SHORT_LABELS[w.wave].en)
+                      : waveLabel(w.wave, w.label)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 2. LIVE ACTIVITY SPOTLIGHT (ONLY RENDERED WHEN WORK IS ACTUALLY HAPPENING!) */}
+      {totalLiveUnits > 0 && (
+        <section className="space-y-2 rounded-[14px] border border-[var(--hc-active-wave-border)] bg-[var(--hc-active-wave-bg)] p-3.5 shadow-[var(--hc-active-wave-ring)]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--hc-accent-text)]">
+              <Activity className="h-3.5 w-3.5 animate-pulse" />
+              <span>{L("正在实时执行", "Live Active Execution")}</span>
+              <span className="font-mono-code text-[11px] font-normal opacity-80">
+                {totalLiveUnits}
+              </span>
+            </div>
+            {(summary.concurrency?.queuedDispatches ?? 0) > 0 && (
+              <Badge variant="accent" className="font-mono-code">
+                {L(
+                  `并发排队 ${summary.concurrency!.queuedDispatches}`,
+                  `Queued ${summary.concurrency!.queuedDispatches}`,
+                )}
+              </Badge>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
             {visibleWorkingBots.map((wb) => {
               const elapsed = fmtElapsed(wb.workingStartedAt, nowMs);
               const activity = cleanLiveActivity(wb.task);
               return (
                 <div
                   key={wb.id}
-                  className="flex items-center justify-between gap-2 rounded-[5px] border border-[#d89b60]/35 bg-[#d89b60]/[0.07] px-2.5 py-1.5 text-[11px]"
+                  className="flex items-center justify-between gap-2.5 rounded-[10px] border border-[var(--hc-active-wave-border)] bg-[var(--hc-surface)] px-3 py-2 shadow-[var(--hc-card-shadow)]"
                 >
                   <button
                     type="button"
                     onClick={() => onSelectBot(wb.id)}
                     className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
                   >
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#d89b60] animate-pulse" />
-                    <span className="shrink-0 font-medium text-[#f5dec0]">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--hc-accent)] shadow-[0_0_0_3px_var(--hc-accent-soft)] animate-pulse" />
+                    <span className="shrink-0 text-[12.5px] font-semibold text-[var(--hc-text)]">
                       {botDisplayName(wb.id, wb.name)}
                     </span>
-                    <span className="shrink-0 rounded-[3px] border border-[#d89b60]/30 bg-[#0d0c0c]/70 px-1 py-[0.5px] font-mono-code text-[9.5px] text-[#d89b60]">
+                    <span className="shrink-0 rounded-[5px] bg-[var(--hc-accent-soft)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--hc-accent-text)]">
                       W{wb.wave}
                     </span>
                     {wb.liveToolName && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] bg-[#221f1c] px-1.5 py-[0.5px] font-mono-code text-[9.5px] text-[#e4b584]">
-                        <Terminal className="h-2.5 w-2.5" />
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--hc-text-2)]">
+                        <Terminal className="h-2.5 w-2.5 text-[var(--hc-accent)]" />
                         {wb.liveToolName}
                       </span>
                     )}
                     {activity && (
-                      <span className="min-w-0 truncate text-[#b8afa2]">{activity}</span>
+                      <span className="min-w-0 truncate text-[11.5px] text-[var(--hc-text-2)]">
+                        {activity}
+                      </span>
                     )}
                   </button>
 
                   <div className="flex shrink-0 items-center gap-2">
                     {elapsed && (
-                      <span className="inline-flex items-center gap-1 font-mono-code text-[10px] tabular-nums text-[#d89b60]">
-                        <Clock className="h-2.5 w-2.5" />
+                      <span className="inline-flex items-center gap-1 font-mono-code text-[10.5px] font-medium tabular-nums text-[var(--hc-accent-text)]">
+                        <Clock className="h-3 w-3" />
                         {elapsed}
                       </span>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      size="xs"
+                      variant="danger"
                       onClick={() => void onAbortBot(wb.id)}
                       title={L(`中止 ${wb.name}`, `Abort ${wb.id}`)}
-                      className="inline-flex items-center gap-1 rounded-[4px] border border-[#d66560]/40 bg-[#d66560]/12 px-1.5 py-0.5 font-mono-code text-[9.5px] text-[#ee908b] transition-colors hover:bg-[#d66560]/25 cursor-pointer"
                     >
                       <Square className="h-2.5 w-2.5 fill-current" />
                       {L("中止", "Stop")}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               );
             })}
 
-            {(hiddenWorkingCount > 0 || (showAllWorking && summary.activeWorkingBots.length > 3)) && (
+            {runningPipelineJobs.map((job) => {
+              const elapsed = fmtElapsed(job.startedAt, nowMs);
+              const waveIdx = mapPipelineTaskToWave(job.taskId);
+              return (
+                <button
+                  key={job.id}
+                  type="button"
+                  onClick={() => onSelectStageTab("render")}
+                  className="flex w-full items-center justify-between gap-2.5 rounded-[10px] border border-[var(--hc-active-wave-border)] bg-[var(--hc-surface)] px-3 py-2 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:bg-[var(--hc-hover)] cursor-pointer"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--hc-accent)] shadow-[0_0_0_3px_var(--hc-accent-soft)] animate-pulse" />
+                    <span className="text-[12.5px] font-semibold text-[var(--hc-text)]">
+                      {job.label}
+                    </span>
+                    <span className="rounded-[5px] bg-[var(--hc-accent-soft)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--hc-accent-text)]">
+                      W{waveIdx} · PIPELINE
+                    </span>
+                  </div>
+                  {elapsed && (
+                    <span className="inline-flex items-center gap-1 font-mono-code text-[10.5px] tabular-nums text-[var(--hc-accent-text)]">
+                      <Clock className="h-3 w-3" />
+                      {elapsed}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            {(hiddenWorkingCount > 0 || (showAllWorking && summary.activeWorkingBots.length > 4)) && (
               <button
                 type="button"
                 onClick={() => setShowAllWorking((s) => !s)}
-                className="font-mono-code text-[10.5px] text-[#d89b60] hover:underline cursor-pointer"
+                className="px-1 font-mono-code text-[11px] font-medium text-[var(--hc-accent-text)] hover:underline cursor-pointer"
               >
                 {showAllWorking
                   ? L("收起运行中列表", "Collapse running list")
-                  : L(`展开其余 ${hiddenWorkingCount} 个运行中角色`, `Show ${hiddenWorkingCount} more running`)}
+                  : L(
+                      `展开其余 ${hiddenWorkingCount} 个运行中角色`,
+                      `Show ${hiddenWorkingCount} more running`,
+                    )}
               </button>
             )}
 
             {(summary.concurrency?.queuedBotIds?.length ?? 0) > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-[5px] border border-[#2a2725] bg-[#161514] px-2.5 py-1.5 font-mono-code text-[10.5px] text-[#b8b4ad]">
-                <span className="text-[#d89b60]">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[9px] border border-[var(--hc-border)] bg-[var(--hc-surface)] px-2.5 py-1.5 text-[11px] text-[var(--hc-text-2)]">
+                <span className="font-medium text-[var(--hc-accent-text)]">
                   {L(
-                    `并发排队中（${summary.concurrency!.queuedBotIds.length}）：`,
+                    `排队等待槽位（${summary.concurrency!.queuedBotIds.length}）：`,
                     `Queued (${summary.concurrency!.queuedBotIds.length}):`,
                   )}
                 </span>
@@ -588,7 +822,7 @@ export function WorkflowGraphPane({
                     key={`${qid}-${i}`}
                     type="button"
                     onClick={() => onSelectBot(qid)}
-                    className="rounded-[3px] border border-[#2e2b29] bg-[#0d0c0c] px-1.5 py-0.5 text-[10px] text-[#dcd9d3] hover:border-[#d89b60]/50 cursor-pointer"
+                    className="rounded-[5px] border border-[var(--hc-border)] bg-[var(--hc-tray)] px-1.5 py-0.5 font-mono-code text-[10px] text-[var(--hc-text)] hover:border-[var(--hc-border-strong)] cursor-pointer"
                   >
                     {qid}
                   </button>
@@ -596,141 +830,148 @@ export function WorkflowGraphPane({
               </div>
             )}
           </div>
-        )}
+        </section>
+      )}
 
-        {/* Blocked / Attention Strip */}
-        {summary.blockedBots.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[#1e1c1b] pt-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 font-mono-code text-[10px] text-[#e07d78]">
-              <AlertTriangle className="h-3 w-3" />
-              {L("待处理", "Attention")}
+      {/* Blocked / Attention Strip (ONLY shown when blocked) */}
+      {summary.blockedBots.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] px-3.5 py-2.5 text-[11.5px]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--hc-fail-text)]">
+            <AlertTriangle className="h-3.5 w-3.5" />
+            {L("需人工排查", "Needs Attention")}
+          </span>
+          {summary.blockedBots.slice(0, 5).map((bb) => (
+            <button
+              key={bb.id}
+              type="button"
+              onClick={() => onSelectBot(bb.id)}
+              title={bb.reason}
+              className="rounded-[6px] border border-[var(--hc-fail-border)] bg-[var(--hc-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--hc-fail-text)] transition-colors hover:opacity-85 cursor-pointer"
+            >
+              {botDisplayName(bb.id, bb.name)}
+            </button>
+          ))}
+          {summary.blockedBots.length > 5 && (
+            <span className="font-mono-code text-[10.5px] text-[var(--hc-fail-text)]">
+              +{summary.blockedBots.length - 5}
             </span>
-            {summary.blockedBots.slice(0, 4).map((bb) => (
-              <button
-                key={bb.id}
-                type="button"
-                onClick={() => onSelectBot(bb.id)}
-                title={bb.reason}
-                className="inline-flex items-center gap-1 rounded-[4px] border border-[#d66560]/35 bg-[#d66560]/10 px-2 py-0.5 text-[10.5px] text-[#ee908b] hover:bg-[#d66560]/20 cursor-pointer"
-              >
-                {botDisplayName(bb.id, bb.name)}
-              </button>
-            ))}
-            {summary.blockedBots.length > 4 && (
-              <span className="font-mono-code text-[10px] text-[#8a867f]">
-                +{summary.blockedBots.length - 4}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
-      {/* 2. PER-WAVE REAL-TIME PROGRESS CARDS (W0–W5) */}
-      <div className="space-y-2">
+      {/* 3. SOFT-TRAY WAVE BOARDS (W0–W5) — STRICT ACTIVE-ONLY ILLUMINATION */}
+      <div className="space-y-2.5">
         {visibleWaves.map((wave) => {
           const wNodes = wave.nodeIds
             .map((id) => nodesById.get(id))
             .filter((x): x is WorkflowNode => Boolean(x));
-          const isCurrent = wave.wave === summary.currentWave;
+          const live = isWaveLive(wave);
           const isDelivery = wave.wave === 5;
-          const expanded = isWaveExpanded(wave.wave);
-          const pill = waveStatusPill(wave);
+          const expanded = isWaveExpanded(wave);
+          const pill = waveStatusPill(wave, live);
           const stepText = formatWaveStep(wave, wNodes);
 
           return (
             <div
               key={wave.wave}
               className={cn(
-                "rounded-[7px] border transition-colors",
-                wave.workingCount > 0
-                  ? "border-[#d89b60]/50 bg-[#141210]"
-                  : isCurrent
-                    ? "border-[#d89b60]/30 bg-[#131211]"
-                    : "border-[#211f1e] bg-[#100f0f]",
+                "rounded-[14px] border transition-all duration-200",
+                live
+                  ? "border-[var(--hc-active-wave-border)] bg-[var(--hc-active-wave-bg)] shadow-[var(--hc-active-wave-ring)]"
+                  : "border-[var(--hc-border)] bg-[var(--hc-tray)]",
               )}
             >
-              {/* Collapsible Header + Dedicated Per-Wave Progress Bar */}
-              <div className="space-y-2 px-3 py-2.5">
+              {/* Tray Header + Dedicated Progress Track */}
+              <div className="space-y-2 px-3.5 py-3">
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => toggleWave(wave.wave)}
+                    onClick={() => toggleWave(wave)}
                     className="flex min-w-0 items-center gap-2 text-left cursor-pointer"
                   >
                     {expanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#6d6a65]" />
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--hc-text-3)]" />
                     ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#6d6a65]" />
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--hc-text-3)]" />
                     )}
+
                     <span
                       className={cn(
-                        "font-mono-code text-[10.5px] font-semibold",
-                        wave.workingCount > 0 || isCurrent
-                          ? "text-[#d89b60]"
+                        "rounded-[6px] px-1.5 py-0.5 font-mono-code text-[10.5px] font-semibold",
+                        live
+                          ? "bg-[var(--hc-accent)] text-white"
                           : wave.status === "done"
-                            ? "text-[#77c991]"
-                            : "text-[#78746e]",
+                            ? "bg-[var(--hc-ok-soft)] text-[var(--hc-ok-text)]"
+                            : wave.status === "blocked"
+                              ? "bg-[var(--hc-fail-soft)] text-[var(--hc-fail-text)]"
+                              : "bg-[var(--hc-surface)] text-[var(--hc-text-2)] border border-[var(--hc-border)]",
                       )}
                     >
                       {wave.code}
                     </span>
-                    <span className="truncate text-[12px] font-medium text-[#eceae6]">
+
+                    <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--hc-text)]">
                       {waveLabel(wave.wave, wave.label)}
                     </span>
+
                     <span
                       className={cn(
-                        "shrink-0 rounded-[4px] border px-1.5 py-[0.5px] font-mono-code text-[9.5px]",
+                        "inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-[10.5px] font-medium",
                         pill.cls,
                       )}
                     >
+                      {pill.pulse && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--hc-accent)] animate-pulse" />
+                      )}
                       {pill.label}
                     </span>
+
                     {wave.wave === 4 && (
                       <span
                         title={L(
                           "审片官发现缺陷可经由导演定向打回返工（最多 3 轮）",
                           "Adversarial critic routes visual defects back via Director for up to 3 rework rounds",
                         )}
-                        className="hidden items-center gap-1 rounded-[4px] border border-[#d66560]/25 bg-[#d66560]/[0.07] px-1.5 py-[1px] font-mono-code text-[9.5px] text-[#e07d78] xl:inline-flex"
+                        className="hidden items-center gap-1 rounded-[6px] border border-[var(--hc-border)] bg-[var(--hc-surface)] px-1.5 py-0.5 text-[10px] text-[var(--hc-text-2)] xl:inline-flex"
                       >
-                        <RotateCcw className="h-2.5 w-2.5" />
-                        {L("返工闭环", "Rework Loop")}
+                        <RotateCcw className="h-2.5 w-2.5 text-[var(--hc-text-3)]" />
+                        {L("返工闭环", "Rework")}
                       </span>
                     )}
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-2 font-mono-code text-[10.5px]">
+                  <div className="flex shrink-0 items-center gap-2.5 font-mono-code text-[11px]">
                     {wave.artifacts.slice(0, 2).map((art) => (
                       <span
                         key={art.label}
                         className={cn(
-                          "hidden items-center gap-1 rounded-[4px] text-[10px] lg:inline-flex",
-                          art.ready ? "text-[#77c991]" : "text-[#5e5b56]",
+                          "hidden items-center gap-1 text-[10px] lg:inline-flex",
+                          art.ready ? "text-[var(--hc-ok-text)]" : "text-[var(--hc-text-3)]",
                         )}
                       >
                         {art.ready ? (
-                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          <CheckCircle2 className="h-3 w-3" />
                         ) : (
-                          <Circle className="h-2 w-2" />
+                          <Circle className="h-2 w-2 opacity-60" />
                         )}
                         {art.label}
                       </span>
                     ))}
                     {!isDelivery && wave.totalCount > 0 && (
-                      <span className="tabular-nums text-[10px] text-[#78746e]">
+                      <span className="tabular-nums text-[10.5px] text-[var(--hc-text-3)]">
                         {wave.passedCount}/{wave.totalCount}
                       </span>
                     )}
                     <span
                       className={cn(
                         "w-[34px] text-right font-semibold tabular-nums",
-                        wave.progressPct >= 100
-                          ? "text-[#77c991]"
-                          : wave.workingCount > 0
-                            ? "text-[#f0d0a8]"
+                        live
+                          ? "text-[var(--hc-accent-text)]"
+                          : wave.progressPct >= 100
+                            ? "text-[var(--hc-ok-text)]"
                             : wave.progressPct > 0
-                              ? "text-[#dcd9d3]"
-                              : "text-[#66635e]",
+                              ? "text-[var(--hc-text)]"
+                              : "text-[var(--hc-text-3)]",
                       )}
                     >
                       {wave.progressPct}%
@@ -738,42 +979,49 @@ export function WorkflowGraphPane({
                   </div>
                 </div>
 
-                {/* Real-Time Wave Progress Bar + Live Step Caption */}
+                {/* Clean Thin Progress Bar & Step Caption */}
                 <div className="space-y-1 pl-5">
-                  <div className="h-[5px] w-full overflow-hidden rounded-full bg-[#1b1918]">
+                  <div className="h-[4px] w-full overflow-hidden rounded-full bg-[var(--hc-dot-idle)]">
                     <div
                       className={cn(
                         "h-full rounded-full transition-all duration-500",
-                        waveBarColor(wave),
-                        wave.workingCount > 0 && "animate-pulse",
+                        waveBarColor(wave, live),
+                        live && "animate-pulse",
                       )}
-                      style={{ width: `${Math.max(wave.progressPct > 0 ? 3 : 0, wave.progressPct)}%` }}
+                      style={{
+                        width: `${
+                          live
+                            ? Math.max(18, wave.progressPct)
+                            : wave.progressPct > 0
+                              ? Math.max(4, wave.progressPct)
+                              : 0
+                        }%`,
+                      }}
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                    <span
-                      className={cn(
-                        "truncate",
-                        wave.workingCount > 0
-                          ? "text-[#e4b584]"
-                          : wave.status === "blocked"
-                            ? "text-[#e07d78]"
-                            : "text-[#7c7872]",
-                      )}
-                    >
-                      {stepText}
-                    </span>
+                  <div
+                    className={cn(
+                      "truncate text-[11px]",
+                      live
+                        ? "font-medium text-[var(--hc-accent-text)]"
+                        : wave.status === "blocked"
+                          ? "text-[var(--hc-fail-text)]"
+                          : "text-[var(--hc-text-3)]",
+                    )}
+                  >
+                    {stepText}
                   </div>
                 </div>
               </div>
 
-              {/* Collapsed Compact Chip Strip */}
+              {/* Collapsed Compact Chip Row (Calm neutral; ONLY active/passed/failed show color) */}
               {!expanded && !isDelivery && wNodes.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 border-t border-[#1c1a19] px-3 py-2">
+                <div className="flex flex-wrap gap-1.5 border-t border-[var(--hc-border)] px-3.5 py-2.5">
                   {wNodes.map((node) => {
                     const isSelected = node.id === activeBotId;
+                    const isWorking = node.status === "working";
                     const isRelated = upstreamSet.has(node.id) || downstreamSet.has(node.id);
-                    const elapsed = node.status === "working" ? fmtElapsed(node.workingStartedAt, nowMs) : null;
+                    const elapsed = isWorking ? fmtElapsed(node.workingStartedAt, nowMs) : null;
                     return (
                       <button
                         key={node.id}
@@ -781,43 +1029,32 @@ export function WorkflowGraphPane({
                         onClick={() => onSelectBot(node.id)}
                         title={`${botDisplayName(node.id, node.name)} (${node.id}) · ${statusLabel(node.status)} · ${node.modelLabel}`}
                         className={cn(
-                          "inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-1 text-[11px] transition-colors cursor-pointer",
-                          node.status === "working"
-                            ? "border-[#d89b60]/55 bg-[#d89b60]/12 text-[#f0d0a8]"
+                          "inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[11.5px] transition-all cursor-pointer",
+                          isWorking
+                            ? "border-[var(--hc-active-wave-border)] bg-[var(--hc-surface)] font-medium text-[var(--hc-accent-text)] shadow-[var(--hc-card-shadow)]"
                             : isSelected
-                              ? "border-[#eceae6]/60 bg-[#22201f] text-[#f5f3ef]"
+                              ? "border-[var(--hc-text)] bg-[var(--hc-surface)] font-medium text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
                               : isRelated
-                                ? "border-[#d89b60]/35 bg-[#d89b60]/[0.06] text-[#e4b584]"
-                                : "border-[#232120] bg-[#0d0c0c] text-[#b8b4ad] hover:border-[#3a3634] hover:text-[#eceae6]",
+                                ? "border-[var(--hc-border-strong)] bg-[var(--hc-surface)] text-[var(--hc-text)]"
+                                : "border-[var(--hc-border)] bg-[var(--hc-surface)] text-[var(--hc-text-2)] hover:border-[var(--hc-border-strong)] hover:text-[var(--hc-text)]",
                         )}
                       >
                         <span className={cn("h-1.5 w-1.5 rounded-full", nodeSignalDot(node))} />
                         <span>{botDisplayName(node.id, node.name)}</span>
                         {elapsed ? (
-                          <span className="font-mono-code text-[9.5px] tabular-nums text-[#d89b60]">
+                          <span className="font-mono-code text-[10px] tabular-nums text-[var(--hc-accent-text)]">
                             {elapsed}
                           </span>
                         ) : node.gateStatus === "PASS" ? (
-                          <span className="font-mono-code text-[9px] text-[#77c991]">✓</span>
+                          <span className="font-mono-code text-[10px] text-[var(--hc-ok-text)]">✓</span>
                         ) : node.gateStatus === "FAIL" ? (
-                          <span className="font-mono-code text-[9px] text-[#e07d78]">✕</span>
+                          <span className="font-mono-code text-[10px] text-[var(--hc-fail-text)]">✕</span>
                         ) : null}
                         {node.status === "blocked" ? (
-                          <span
-                            className="inline-flex items-center gap-0.5 font-mono-code text-[9px] text-[#e07d78]"
-                            title={L("当前已触发熔断停止", "Currently blocked")}
-                          >
-                            <ShieldAlert className="h-2.5 w-2.5" />
-                          </span>
-                        ) : node.status === "working" && (node.currentRunGuardrailBlocks ?? 0) > 0 ? (
-                          <span
-                            className="inline-flex items-center gap-0.5 font-mono-code text-[9px] text-[#e4b584]"
-                            title={L(
-                              `本轮已自动防护 ${node.currentRunGuardrailBlocks} 次越权`,
-                              `Protected ${node.currentRunGuardrailBlocks}x in current run`,
-                            )}
-                          >
-                            <ShieldCheck className="h-2.5 w-2.5" />
+                          <ShieldAlert className="h-3 w-3 text-[var(--hc-fail-text)]" />
+                        ) : isWorking && (node.currentRunGuardrailBlocks ?? 0) > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 font-mono-code text-[9.5px] text-[var(--hc-accent-text)]">
+                            <ShieldCheck className="h-3 w-3" />
                             {node.currentRunGuardrailBlocks}
                           </span>
                         ) : null}
@@ -827,96 +1064,98 @@ export function WorkflowGraphPane({
                 </div>
               )}
 
-              {/* Expanded Agent Cards / W5 Delivery Real Progress Meters */}
+              {/* Expanded Nested Crisp Cards (Video Rent of October / Electric Bill Card Anatomy) */}
               {expanded && (
-                <div className="border-t border-[#1d1b1a] p-2.5">
+                <div className="border-t border-[var(--hc-border)] p-3">
                   {isDelivery ? (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {/* HITL + Frozen Snapshot */}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {/* HITL + Frozen Snapshot Card */}
                       <button
                         type="button"
                         onClick={() => onSelectStageTab("render")}
-                        className="flex flex-col justify-between gap-2 rounded-[5px] border border-[#242221] bg-[#0d0c0c] px-2.5 py-2 text-left transition-colors hover:border-[#3c3936] cursor-pointer"
+                        className="flex flex-col justify-between gap-2 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:border-[var(--hc-border-strong)] cursor-pointer"
                       >
-                        <div className="flex items-center justify-between font-mono-code text-[9.5px] text-[#6d6a65]">
-                          <span>{L("人工放行 · 冻结快照", "HITL GATE · SNAPSHOT")}</span>
-                          <span className={project?.render.approved ? "text-[#77c991]" : "text-[#dfb16f]"}>
-                            {project?.render.approved ? L("已放行 ✓", "Approved ✓") : L("待放行", "Pending")}
-                          </span>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--hc-text-3)]">
+                          <span>{L("人工放行与快照", "HITL Gate & Snapshot")}</span>
+                          <Badge variant={project?.render.approved ? "ok" : "default"}>
+                            {project?.render.approved ? L("已放行", "Approved") : L("待放行", "Pending")}
+                          </Badge>
                         </div>
-                        <div className="truncate font-mono-code text-[11px] text-[#dcd9d3]">
+                        <div className="truncate text-[12.5px] font-medium text-[var(--hc-text)]">
                           {project?.render.frozenScene
                             ? `${L("快照", "Frozen")}: ${project.render.frozenScene}`
                             : L("尚未冻结不可变场景快照", "No frozen snapshot yet")}
                         </div>
                       </button>
 
-                      {/* Final MP4 Cut */}
+                      {/* Final MP4 Cut Card */}
                       <button
                         type="button"
                         onClick={() => onSelectStageTab("video")}
-                        className="flex flex-col justify-between gap-2 rounded-[5px] border border-[#242221] bg-[#0d0c0c] px-2.5 py-2 text-left transition-colors hover:border-[#3c3936] cursor-pointer"
+                        className="flex flex-col justify-between gap-2 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:border-[var(--hc-border-strong)] cursor-pointer"
                       >
-                        <div className="flex items-center justify-between font-mono-code text-[9.5px] text-[#6d6a65]">
-                          <span>{L("最终压片交付", "FINAL CUT MP4")}</span>
-                          <span className={project?.phase.finalVideoReady ? "text-[#77c991]" : "text-[#78746e]"}>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--hc-text-3)]">
+                          <span>{L("成片交付", "Final Cut MP4")}</span>
+                          <Badge variant={project?.phase.finalVideoReady ? "ok" : "default"}>
                             {project?.phase.finalVideoReady ? "100%" : "0%"}
-                          </span>
+                          </Badge>
                         </div>
-                        <div className="text-[11.5px] font-medium">
+                        <div className="text-[12.5px] font-medium">
                           {project?.phase.finalVideoReady ? (
-                            <span className="text-[#77c991]">
+                            <span className="text-[var(--hc-ok-text)]">
                               {L(
                                 `${project.render.videos.length} 个成片已就绪 →`,
                                 `${project.render.videos.length} MP4 Ready →`,
                               )}
                             </span>
                           ) : (
-                            <span className="text-[#78746e]">{L("等待 EXR 与洗片完成", "Awaiting EXR & optical develop")}</span>
+                            <span className="text-[var(--hc-text-2)]">
+                              {L("等待 EXR 与洗片完成", "Awaiting EXR & optical develop")}
+                            </span>
                           )}
                         </div>
                       </button>
 
-                      {/* EXR Batch Render Real Progress Bar */}
+                      {/* EXR Batch Render Card */}
                       <button
                         type="button"
                         onClick={() => onSelectStageTab("render")}
-                        className="space-y-1.5 rounded-[5px] border border-[#242221] bg-[#0d0c0c] px-2.5 py-2 text-left transition-colors hover:border-[#3c3936] cursor-pointer"
+                        className="space-y-2 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:border-[var(--hc-border-strong)] cursor-pointer"
                       >
-                        <div className="flex items-center justify-between font-mono-code text-[10px]">
-                          <span className="text-[#8a867f]">{L("EXR 全片渲染", "EXR Batch Render")}</span>
-                          <span className="tabular-nums text-[#eceae6]">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[var(--hc-text-2)]">{L("EXR 全片渲染", "EXR Batch Render")}</span>
+                          <span className="font-mono-code font-medium tabular-nums text-[var(--hc-text)]">
                             {exrCount}/{totalFrames} · {exrPct}%
                           </span>
                         </div>
-                        <div className="h-[5px] w-full overflow-hidden rounded-full bg-[#1c1a19]">
+                        <div className="h-[5px] w-full overflow-hidden rounded-full bg-[var(--hc-dot-idle)]">
                           <div
                             className={cn(
                               "h-full rounded-full transition-all duration-500",
-                              exrPct >= 100 ? "bg-[#63b97f]" : "bg-[#d89b60]",
+                              exrPct >= 100 ? "bg-[var(--hc-ok)]" : "bg-[var(--hc-accent)]",
                             )}
                             style={{ width: `${exrPct}%` }}
                           />
                         </div>
                       </button>
 
-                      {/* Optical Develop Real Progress Bar */}
+                      {/* Optical Develop Card */}
                       <button
                         type="button"
                         onClick={() => onSelectStageTab("render")}
-                        className="space-y-1.5 rounded-[5px] border border-[#242221] bg-[#0d0c0c] px-2.5 py-2 text-left transition-colors hover:border-[#3c3936] cursor-pointer"
+                        className="space-y-2 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:border-[var(--hc-border-strong)] cursor-pointer"
                       >
-                        <div className="flex items-center justify-between font-mono-code text-[10px]">
-                          <span className="text-[#8a867f]">{L("人眼光学洗片", "Optical Develop")}</span>
-                          <span className="tabular-nums text-[#eceae6]">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[var(--hc-text-2)]">{L("人眼光学洗片", "Optical Develop")}</span>
+                          <span className="font-mono-code font-medium tabular-nums text-[var(--hc-text)]">
                             {devCount}/{totalFrames} · {devPct}%
                           </span>
                         </div>
-                        <div className="h-[5px] w-full overflow-hidden rounded-full bg-[#1c1a19]">
+                        <div className="h-[5px] w-full overflow-hidden rounded-full bg-[var(--hc-dot-idle)]">
                           <div
                             className={cn(
                               "h-full rounded-full transition-all duration-500",
-                              devPct >= 100 ? "bg-[#63b97f]" : "bg-[#d89b60]",
+                              devPct >= 100 ? "bg-[var(--hc-ok)]" : "bg-[var(--hc-accent)]",
                             )}
                             style={{ width: `${devPct}%` }}
                           />
@@ -924,7 +1163,7 @@ export function WorkflowGraphPane({
                       </button>
                     </div>
                   ) : wNodes.length === 0 ? (
-                    <div className="flex items-center justify-between px-1 py-1 text-[11px] text-[#6d6a65]">
+                    <div className="flex items-center justify-between rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] px-3 py-2.5 text-[11.5px] text-[var(--hc-text-2)]">
                       <span>
                         {L(
                           "7 人精简编制下由总控导演合并承担",
@@ -934,145 +1173,133 @@ export function WorkflowGraphPane({
                       <button
                         type="button"
                         onClick={() => void onSwitchPreset("cinema-22")}
-                        className="font-mono-code text-[10.5px] text-[#d89b60] hover:underline cursor-pointer"
+                        className="font-medium text-[var(--hc-accent-text)] hover:underline cursor-pointer"
                       >
                         {L("切到 22 人全组 →", "Switch to 22-Agent Crew →")}
                       </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {wNodes.map((node) => {
                         const isSelected = node.id === activeBotId;
                         const isWorking = node.status === "working";
                         const elapsed = isWorking ? fmtElapsed(node.workingStartedAt, nowMs) : null;
-                        const liveText = cleanLiveActivity(node.currentTask) || (node.gateHint ? node.gateHint : null);
+                        const liveText =
+                          cleanLiveActivity(node.currentTask) ||
+                          (node.gateHint ? node.gateHint : null);
+
                         return (
                           <div
                             key={node.id}
                             className={cn(
-                              "flex flex-col gap-1 rounded-[5px] border px-2.5 py-2 transition-colors",
+                              "flex flex-col rounded-[10px] border bg-[var(--hc-surface)] p-3 shadow-[var(--hc-card-shadow)] transition-all",
                               isWorking
-                                ? "border-[#d89b60]/65 bg-[#d89b60]/[0.08]"
+                                ? "border-[var(--hc-active-wave-border)] shadow-[var(--hc-active-wave-ring)]"
                                 : isSelected
-                                  ? "border-[#eceae6]/55 bg-[#1b1a19]"
-                                  : "border-[#22201f] bg-[#0d0c0c] hover:border-[#383533] hover:bg-[#141312]",
+                                  ? "border-[var(--hc-text)]"
+                                  : "border-[var(--hc-border)] hover:border-[var(--hc-border-strong)]",
                             )}
                           >
+                            {/* Card Meta Top Row: ID + Soft Status Pill */}
                             <div className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() => onSelectBot(node.id)}
-                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
-                              >
+                              <span className="font-mono-code text-[10px] font-medium text-[var(--hc-text-3)]">
+                                {node.id}
+                              </span>
+
+                              {isWorking ? (
+                                <Badge variant="accent">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--hc-accent)] animate-pulse" />
+                                  {L("执行中", "Working")}
+                                </Badge>
+                              ) : node.status === "blocked" ? (
+                                <Badge variant="fail">{L("已熔断", "Blocked")}</Badge>
+                              ) : node.gateStatus === "PASS" ? (
+                                <Badge variant="ok">PASS</Badge>
+                              ) : node.gateStatus === "WARN" ? (
+                                <Badge variant="warn">WARN</Badge>
+                              ) : node.gateStatus === "FAIL" ? (
+                                <Badge variant="fail">FAIL</Badge>
+                              ) : (
+                                <span className="text-[10.5px] text-[var(--hc-text-3)]">
+                                  {L("待命", "Idle")}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Card Main Title + Activity */}
+                            <button
+                              type="button"
+                              onClick={() => onSelectBot(node.id)}
+                              className="mt-1.5 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center gap-1.5">
                                 <span
                                   className={cn(
                                     "h-1.5 w-1.5 shrink-0 rounded-full",
                                     nodeSignalDot(node),
                                   )}
                                 />
-                                <span className="truncate text-[12px] font-medium text-[#eceae6]">
+                                <span className="truncate text-[13px] font-semibold text-[var(--hc-text)]">
                                   {botDisplayName(node.id, node.name)}
                                 </span>
-                                <span className="shrink-0 font-mono-code text-[9.5px] text-[#66635e]">
-                                  {node.id}
-                                </span>
-                              </button>
+                              </div>
+                              {(node.liveToolName || liveText) && (
+                                <div className="mt-1 flex items-center gap-1.5">
+                                  {node.liveToolName && (
+                                    <span className="shrink-0 rounded-[4px] bg-[var(--hc-accent-soft)] px-1.5 py-[1px] font-mono-code text-[9.5px] font-medium text-[var(--hc-accent-text)]">
+                                      {node.liveToolName}
+                                    </span>
+                                  )}
+                                  <span className="truncate text-[11.5px] text-[var(--hc-text-2)]">
+                                    {liveText}
+                                  </span>
+                                </div>
+                              )}
+                            </button>
 
-                              <div className="flex shrink-0 items-center gap-1.5 font-mono-code text-[9.5px]">
+                            {/* Card Hairline Footer (Video Card Divider Style) */}
+                            <div className="mt-2.5 flex items-center justify-between border-t border-[var(--hc-border)] pt-2 font-mono-code text-[10px] text-[var(--hc-text-3)]">
+                              <span className="truncate">{node.modelLabel}</span>
+
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 {isWorking ? (
                                   <>
-                                    {(node.currentRunGuardrailBlocks ?? 0) > 0 && (
-                                      <span
-                                        className="inline-flex items-center gap-0.5 text-[#e4b584]"
-                                        title={L(
-                                          `本轮运行中安全围栏已防护 ${node.currentRunGuardrailBlocks} 次（正常运行）`,
-                                          `Guardrail protected ${node.currentRunGuardrailBlocks}x during current run`,
-                                        )}
-                                      >
-                                        <ShieldCheck className="h-2.5 w-2.5" />
-                                        {node.currentRunGuardrailBlocks}
-                                      </span>
-                                    )}
                                     {elapsed && (
-                                      <span className="tabular-nums text-[#e4b584]">{elapsed}</span>
+                                      <span className="tabular-nums font-medium text-[var(--hc-accent-text)]">
+                                        {elapsed}
+                                      </span>
                                     )}
                                     <button
                                       type="button"
                                       onClick={() => void onAbortBot(node.id)}
                                       title={L(`中止 ${node.name}`, `Stop ${node.id}`)}
-                                      className="rounded-[3px] border border-[#d66560]/40 bg-[#d66560]/12 p-0.5 text-[#ee908b] hover:bg-[#d66560]/25 cursor-pointer"
+                                      className="inline-flex items-center gap-1 rounded-[5px] border border-[var(--hc-fail-border)] bg-[var(--hc-fail-soft)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--hc-fail-text)] hover:opacity-85 cursor-pointer"
                                     >
-                                      <Square className="h-2.5 w-2.5 fill-current" />
+                                      <Square className="h-2 w-2 fill-current" />
+                                      {L("停", "Stop")}
                                     </button>
                                   </>
                                 ) : (
                                   <>
                                     {node.costUsd > 0 && (
-                                      <span className="tabular-nums text-[#8a867f]">
-                                        ${node.costUsd.toFixed(2)}
-                                      </span>
+                                      <span className="tabular-nums">${node.costUsd.toFixed(2)}</span>
                                     )}
-                                    {node.status === "blocked" ? (
+                                    {node.guardrailBlocks > 0 && (
                                       <span
-                                        className="inline-flex items-center gap-0.5 text-[#e07d78]"
+                                        className="inline-flex items-center gap-0.5"
                                         title={L(
-                                          node.lastError || "已触发熔断保护",
-                                          node.lastError || "Blocked by safety breaker",
+                                          `历史安全围栏防护 ${node.guardrailBlocks} 次`,
+                                          `Historical guardrail protections: ${node.guardrailBlocks}`,
                                         )}
                                       >
-                                        <ShieldAlert className="h-2.5 w-2.5" />
-                                        {L("熔断", "BLK")}
-                                      </span>
-                                    ) : node.guardrailBlocks > 0 ? (
-                                      <span
-                                        className="inline-flex items-center gap-0.5 text-[#6d6a65]"
-                                        title={L(
-                                          `历史安全围栏防护 ${node.guardrailBlocks} 次（已自动拦截，非当前故障或卡死）`,
-                                          `Historical guardrail protections: ${node.guardrailBlocks} (audit count, not active error)`,
-                                        )}
-                                      >
-                                        <ShieldCheck className="h-2.5 w-2.5" />
+                                        <ShieldCheck className="h-3 w-3" />
                                         {node.guardrailBlocks}
                                       </span>
-                                    ) : null}
-                                    {node.gateStatus === "PASS" && (
-                                      <span className="text-[#77c991]">PASS</span>
-                                    )}
-                                    {node.gateStatus === "WARN" && (
-                                      <span className="text-[#dfb16f]">WARN</span>
-                                    )}
-                                    {node.gateStatus === "FAIL" && (
-                                      <span className="text-[#e07d78]">FAIL</span>
-                                    )}
-                                    {node.gateStatus === "MISSING" && (
-                                      <span className="text-[#66635e]">WAIT</span>
                                     )}
                                   </>
                                 )}
                               </div>
                             </div>
-
-                            {(node.liveToolName || liveText) && (
-                              <button
-                                type="button"
-                                onClick={() => onSelectBot(node.id)}
-                                className="flex items-center gap-1.5 text-left cursor-pointer"
-                              >
-                                {node.liveToolName && (
-                                  <span className="shrink-0 rounded-[3px] bg-[#24201c] px-1 py-[0.5px] font-mono-code text-[9px] text-[#e4b584]">
-                                    {node.liveToolName}
-                                  </span>
-                                )}
-                                <span
-                                  className={cn(
-                                    "truncate text-[10.5px]",
-                                    isWorking ? "text-[#d5cabd]" : "text-[#7c7872]",
-                                  )}
-                                >
-                                  {liveText}
-                                </span>
-                              </button>
-                            )}
                           </div>
                         );
                       })}
@@ -1085,23 +1312,23 @@ export function WorkflowGraphPane({
         })}
       </div>
 
-      {/* 3. CLEAN TABBED BOTTOM INSPECTOR (A2A Activity Feed | Selected Agent Card) */}
-      <div className="rounded-[7px] border border-[#22201f] bg-[#100f0f]">
-        <div className="flex items-center justify-between border-b border-[#1e1c1b] px-3 py-1.5">
+      {/* 4. CLEAN TABBED BOTTOM INSPECTOR (A2A Activity Feed | Selected Agent Card) */}
+      <section className="rounded-[14px] border border-[var(--hc-border)] bg-[var(--hc-tray)]">
+        <div className="flex items-center justify-between border-b border-[var(--hc-border)] px-3 py-2">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setBottomTab("feed")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1 text-[11.5px] transition-colors cursor-pointer",
+                "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] transition-all cursor-pointer",
                 bottomTab === "feed"
-                  ? "bg-[#1f1d1c] font-medium text-[#eceae6]"
-                  : "text-[#7c7872] hover:text-[#d6d3cd]",
+                  ? "bg-[var(--hc-surface)] font-medium text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
+                  : "text-[var(--hc-text-2)] hover:text-[var(--hc-text)]",
               )}
             >
-              <Network className="h-3 w-3 text-[#d89b60]" />
-              {L("派活轨迹", "A2A Dispatches")}
-              <span className="font-mono-code text-[10px] text-[#78746e]">
+              <Network className="h-3.5 w-3.5 text-[var(--hc-accent)]" />
+              <span>{L("派活轨迹", "A2A Dispatches")}</span>
+              <span className="font-mono-code text-[10.5px] tabular-nums text-[var(--hc-text-3)]">
                 {recentDispatches.length}
               </span>
             </button>
@@ -1109,15 +1336,17 @@ export function WorkflowGraphPane({
               type="button"
               onClick={() => setBottomTab("card")}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-[4px] px-2 py-1 text-[11.5px] transition-colors cursor-pointer",
+                "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[12px] transition-all cursor-pointer",
                 bottomTab === "card"
-                  ? "bg-[#1f1d1c] font-medium text-[#eceae6]"
-                  : "text-[#7c7872] hover:text-[#d6d3cd]",
+                  ? "bg-[var(--hc-surface)] font-medium text-[var(--hc-text)] shadow-[var(--hc-pill-shadow)]"
+                  : "text-[var(--hc-text-2)] hover:text-[var(--hc-text)]",
               )}
             >
-              <Layers className="h-3 w-3 text-[#9c9891]" />
-              {L("角色契约", "Agent Card")} ·{" "}
-              {selectedNode ? botDisplayName(selectedNode.id, selectedNode.name) : ""}
+              <Layers className="h-3.5 w-3.5 text-[var(--hc-text-3)]" />
+              <span>
+                {L("角色契约", "Agent Card")} ·{" "}
+                {selectedNode ? botDisplayName(selectedNode.id, selectedNode.name) : ""}
+              </span>
             </button>
           </div>
 
@@ -1129,17 +1358,17 @@ export function WorkflowGraphPane({
           )}
         </div>
 
-        <div className="p-2.5">
+        <div className="p-3">
           {bottomTab === "feed" ? (
             recentDispatches.length === 0 ? (
-              <div className="py-5 text-center font-mono-code text-[11px] text-[#66635e]">
+              <div className="rounded-[10px] border border-dashed border-[var(--hc-border-strong)] bg-[var(--hc-surface)] py-6 text-center text-[11.5px] text-[var(--hc-text-3)]">
                 {L(
-                  "暂无派活记录 · 向总控导演发送指令即可追踪全剧组协同",
-                  "No A2A dispatches yet · Send a prompt to Director to track crew handoffs",
+                  "暂无派活记录 · 向总控导演发送指令即可实时点亮对应阶段并追踪协同",
+                  "No A2A dispatches yet · Send a prompt to Director to light up active stages",
                 )}
               </div>
             ) : (
-              <div className="max-h-[200px] divide-y divide-[#1a1817] overflow-y-auto">
+              <div className="max-h-[210px] space-y-1.5 overflow-y-auto">
                 {recentDispatches.map((d) => {
                   const st = A2A_STATE_STYLE[d.state];
                   return (
@@ -1147,24 +1376,24 @@ export function WorkflowGraphPane({
                       key={d.dispatchId}
                       type="button"
                       onClick={() => onSelectBot(d.toId)}
-                      className="flex w-full flex-col gap-0.5 rounded-[4px] px-2 py-2 text-left transition-colors hover:bg-[#171615] cursor-pointer"
+                      className="flex w-full flex-col gap-1 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] px-3 py-2 text-left shadow-[var(--hc-card-shadow)] transition-colors hover:border-[var(--hc-border-strong)] cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2 font-mono-code text-[10.5px]">
-                        <span className="flex min-w-0 items-center gap-1 text-[#eceae6]">
-                          <span className="shrink-0 text-[#8a867f]">{d.fromId}</span>
-                          <ArrowRight className="h-2.5 w-2.5 shrink-0 text-[#d89b60]" />
-                          <span className="truncate font-medium">
+                      <div className="flex items-center justify-between gap-2 font-mono-code text-[11px]">
+                        <span className="flex min-w-0 items-center gap-1.5 text-[var(--hc-text)]">
+                          <span className="shrink-0 text-[var(--hc-text-3)]">{d.fromId}</span>
+                          <ArrowRight className="h-3 w-3 shrink-0 text-[var(--hc-accent)]" />
+                          <span className="truncate font-semibold">
                             {botDisplayName(d.toId, d.toName)}
                           </span>
                         </span>
                         <span className="flex shrink-0 items-center gap-1.5">
-                          <span className={cn("rounded-[3px] border px-1.5 py-[1px] text-[9px]", st.cls)}>
+                          <span className={cn("rounded-[5px] border px-1.5 py-[1px] text-[9.5px] font-medium", st.cls)}>
                             {st.label} · r{d.attempts}
                           </span>
-                          <span className="text-[9.5px] text-[#5e5b56]">{fmtTime(d.ts)}</span>
+                          <span className="text-[10px] text-[var(--hc-text-3)]">{fmtTime(d.ts)}</span>
                         </span>
                       </div>
-                      <div className="truncate text-[11px] text-[#8a867f]">{d.firstLine}</div>
+                      <div className="truncate text-[11.5px] text-[var(--hc-text-2)]">{d.firstLine}</div>
                     </button>
                   );
                 })}
@@ -1172,7 +1401,7 @@ export function WorkflowGraphPane({
             )
           ) : (
             selectedNode && (
-              <div className="space-y-2.5 font-mono-code text-[11px]">
+              <div className="space-y-3 rounded-[10px] border border-[var(--hc-border)] bg-[var(--hc-surface)] p-3 font-mono-code text-[11px] shadow-[var(--hc-card-shadow)]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant="accent">W{selectedNode.wave}</Badge>
                   <Badge>{deptLabel(selectedNode.department)}</Badge>
@@ -1189,19 +1418,23 @@ export function WorkflowGraphPane({
                     {statusLabel(selectedNode.status)}
                   </Badge>
                 </div>
-                <div className="grid grid-cols-1 gap-2 border-t border-[#1c1a19] pt-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 border-t border-[var(--hc-border)] pt-2.5 sm:grid-cols-2">
                   <div>
-                    <div className="text-[9.5px] text-[#66635e]">{L("上游依赖", "UPSTREAM")}</div>
-                    <div className="mt-0.5 text-[#c7c3bc]">
+                    <div className="text-[10px] font-medium text-[var(--hc-text-3)]">
+                      {L("上游依赖", "Upstream")}
+                    </div>
+                    <div className="mt-1 text-[var(--hc-text)]">
                       {selectedNode.upstreamIds.length
                         ? selectedNode.upstreamIds.join(", ")
                         : L("无前置依赖", "None (Root)")}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[9.5px] text-[#66635e]">{L("交付产物", "ARTIFACTS")}</div>
+                    <div className="text-[10px] font-medium text-[var(--hc-text-3)]">
+                      {L("交付产物", "Artifacts")}
+                    </div>
                     <div
-                      className="mt-0.5 truncate text-[#c7c3bc]"
+                      className="mt-1 truncate text-[var(--hc-text)]"
                       title={selectedNode.outputArtifacts.join(", ")}
                     >
                       {selectedNode.outputArtifacts.length
@@ -1214,7 +1447,7 @@ export function WorkflowGraphPane({
             )
           )}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

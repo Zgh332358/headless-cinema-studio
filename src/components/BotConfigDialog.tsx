@@ -111,10 +111,10 @@ export function BotConfigDialog({
   if (!bot) return null;
 
   const inputCls =
-    "w-full rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] px-2.5 py-1.5 font-mono-code text-xs text-[#eceae6] placeholder:text-[#55524e] focus:border-[#d89b60]/70 focus:outline-none disabled:opacity-45";
+    "w-full rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none disabled:opacity-45";
 
   const tabCls =
-    "inline-flex items-center gap-1.5 border-b-[1.5px] border-transparent px-3 py-2 text-xs font-medium text-[#78746e] hover:text-[#d6d3cd] data-[state=active]:border-[#d89b60] data-[state=active]:text-[#eceae6] cursor-pointer";
+    "inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-xs font-medium text-[var(--hc-text-2)] hover:text-[var(--hc-text)] data-[state=active]:bg-[var(--hc-surface)] data-[state=active]:text-[var(--hc-text)] data-[state=active]:shadow-[var(--hc-pill-shadow)] transition-all cursor-pointer";
 
   const handleSave = async () => {
     setSaving(true);
@@ -197,7 +197,7 @@ export function BotConfigDialog({
       maxWidth="max-w-2xl"
     >
       <Tabs.Root defaultValue="model" className="space-y-4">
-        <Tabs.List className="flex border-b border-[#232120]">
+        <Tabs.List className="inline-flex rounded-[9px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-1 gap-0.5">
           <Tabs.Trigger value="model" className={tabCls}>
             <Brain className="h-3.5 w-3.5" />
             {L("独立模型接入", "Model Endpoint")}
@@ -225,9 +225,9 @@ export function BotConfigDialog({
         </Tabs.Content>
 
         <Tabs.Content value="guardrails" className="space-y-3 focus:outline-none">
-          <div className="grid grid-cols-2 gap-3 rounded-[5px] border border-[#242221] bg-[#100f0f] p-3">
-            <label className="space-y-1 text-[11px] text-[#8a867f]">
-              <span className="font-medium text-[#eceae6]">单角色费用熔断上限（USD）</span>
+          <div className="grid grid-cols-2 gap-3 rounded-[11px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
+            <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+              <span className="font-medium text-[var(--hc-text)]">单角色费用熔断上限（USD）</span>
               <input
                 type="number"
                 step="0.05"
@@ -236,35 +236,35 @@ export function BotConfigDialog({
                 onChange={(e) => setBudgetUsd(e.target.value)}
                 className={inputCls}
               />
-              <span className="block font-mono-code text-[10px] text-[#66635e]">
+              <span className="block font-mono-code text-[10px] text-[var(--hc-text-3)]">
                 spent: ${bot.costUsd.toFixed(4)}
               </span>
             </label>
 
-            <label className="space-y-1 text-[11px] text-[#8a867f]">
-              <span className="font-medium text-[#eceae6]">负责场景区域（逗号分隔）</span>
+            <label className="space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+              <span className="font-medium text-[var(--hc-text)]">负责场景区域（逗号分隔）</span>
               <input
                 value={areasText}
                 onChange={(e) => setAreasText(e.target.value)}
                 placeholder="例如 SHELL, DOOR 或 STAIRWELL"
                 className={inputCls}
               />
-              <span className="block font-mono-code text-[10px] text-[#66635e]">
+              <span className="block font-mono-code text-[10px] text-[var(--hc-text-3)]">
                 publish/&lt;AREA&gt;.blend
               </span>
             </label>
           </div>
 
-          <div className="rounded-[5px] border border-[#242221] bg-[#100f0f] p-3">
-            <label className="block space-y-1 text-[11px] text-[#8a867f]">
-              <span className="font-medium text-[#eceae6]">强制完工门禁类型（Completion Gate）</span>
+          <div className="rounded-[11px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
+            <label className="block space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+              <span className="font-medium text-[var(--hc-text)]">强制完工门禁类型（Completion Gate）</span>
               <select
                 value={requiredGate}
                 onChange={(e) => setRequiredGate(e.target.value as any)}
                 className={inputCls}
               >
                 {GATE_OPTIONS.map((g) => (
-                  <option key={g.value} value={g.value} className="bg-[#141312]">
+                  <option key={g.value} value={g.value}>
                     {g.label}
                   </option>
                 ))}
@@ -272,9 +272,9 @@ export function BotConfigDialog({
             </label>
           </div>
 
-          <div className="rounded-[5px] border border-[#242221] bg-[#100f0f] p-3">
-            <label className="block space-y-1 text-[11px] text-[#8a867f]">
-              <span className="font-medium text-[#eceae6]">
+          <div className="rounded-[11px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
+            <label className="block space-y-1 text-[11.5px] text-[var(--hc-text-2)]">
+              <span className="font-medium text-[var(--hc-text)]">
                 写路径白名单（每行一条前缀，由 Pi beforeToolCall 代码级硬拦截）
               </span>
               <textarea
@@ -289,9 +289,9 @@ export function BotConfigDialog({
         </Tabs.Content>
 
         <Tabs.Content value="prompt" className="space-y-3 focus:outline-none">
-          <div className="rounded-[5px] border border-[#242221] bg-[#100f0f] p-3">
+          <div className="rounded-[11px] border border-[var(--hc-border)] bg-[var(--hc-tray)] p-3.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-medium text-[#eceae6]">
+              <span className="text-xs font-medium text-[var(--hc-text)]">
                 附加角色强约束指令（追加到 Skill 末尾）
               </span>
               <Badge variant="accent" className="font-mono-code">
@@ -303,13 +303,13 @@ export function BotConfigDialog({
               value={extraSystemPrompt}
               onChange={(e) => setExtraSystemPrompt(e.target.value)}
               placeholder="例如：本次镜头全程采用阴天冷色调光照，禁止使用暖黄夕阳..."
-              className="w-full resize-y rounded-[4px] border border-[#2a2725] bg-[#0d0c0c] p-2.5 text-xs leading-relaxed text-[#eceae6] placeholder:text-[#55524e] focus:border-[#d89b60]/70 focus:outline-none"
+              className="w-full resize-y rounded-[8px] border border-[var(--hc-border-strong)] bg-[var(--hc-input-bg)] p-2.5 text-xs leading-relaxed text-[var(--hc-text)] placeholder:text-[var(--hc-text-3)] focus:border-[var(--hc-accent)] focus:outline-none"
             />
           </div>
         </Tabs.Content>
       </Tabs.Root>
 
-      <div className="mt-5 flex items-center justify-between border-t border-[#232120] pt-3.5">
+      <div className="mt-5 flex items-center justify-between border-t border-[var(--hc-border)] pt-3.5">
         <Button variant="danger" size="sm" onClick={handleReset} disabled={saving}>
           <RotateCcw className="h-3.5 w-3.5" />
           {L("恢复初始默认", "Reset Default")}
