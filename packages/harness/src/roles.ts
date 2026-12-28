@@ -386,7 +386,34 @@ export function buildRolesForProjectAreas(
   return allRoles;
 }
 
-export function loadRoleSkillPrompt(role: BotRole, projectRoot: string, packId = "blender-pov"): string {
+export function buildHostEnvironmentPrompt(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "darwin") {
+    return (
+      "HOST_OS: macOS (POSIX) — Use forward slashes '/', './venv/bin/python', and bash/zsh syntax. " +
+      "Ignore any Windows '.\\venv\\Scripts\\python.exe' examples in skill docs; prefer structured tools " +
+      "(run_blender, board_mail, read, list_dir, grep_files, search_simready). Blender Cycles automatically uses Metal GPU on Apple Silicon."
+    );
+  }
+  if (platform !== "win32") {
+    return (
+      `HOST_OS: ${platform} (POSIX) — Use forward slashes '/', './venv/bin/python', and bash syntax. ` +
+      "Ignore any Windows '.\\venv\\Scripts\\python.exe' examples in skill docs; prefer structured tools " +
+      "(run_blender, board_mail, read, list_dir, grep_files, search_simready)."
+    );
+  }
+  return (
+    "HOST_OS: Windows — Use '.\\venv\\Scripts\\python.exe' when invoking Python in shell, or prefer structured tools " +
+    "(run_blender, board_mail, read, list_dir, grep_files, search_simready)."
+  );
+}
+
+export function loadRoleSkillPrompt(
+  role: BotRole,
+  projectRoot: string,
+  packId = "blender-pov",
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const hostLine = buildHostEnvironmentPrompt(platform);
   const packDir = resolvePackDir(packId);
   if (packDir) {
     const skillPath = path.join(packDir, "skills", role.skillName, "SKILL.md");
@@ -395,6 +422,7 @@ export function loadRoleSkillPrompt(role: BotRole, projectRoot: string, packId =
       return [
         `# ACTIVE HARNESS ROLE: ${role.id} (${role.name} · ${role.title})`,
         `PROJECT_ROOT: ${projectRoot || "(not selected)"}`,
+        hostLine,
         `ASSIGNED_AREAS: ${role.areas.length ? role.areas.join(", ") : "NONE"}`,
         `ALLOWED_WRITE_PREFIXES: ${role.allowedWritePrefixes.join(", ")}`,
         `BUDGET_CAP_USD: $${role.budgetUsd.toFixed(2)}`,
@@ -404,5 +432,5 @@ export function loadRoleSkillPrompt(role: BotRole, projectRoot: string, packId =
       ].join("\n");
     }
   }
-  return `You are ${role.id} (${role.title}) in project ${projectRoot}. Allowed writes: ${role.allowedWritePrefixes.join(", ")}. Never bypass tools/q.py.`;
+  return `You are ${role.id} (${role.title}) in project ${projectRoot}. ${hostLine} Allowed writes: ${role.allowedWritePrefixes.join(", ")}. Never bypass tools/q.py.`;
 }

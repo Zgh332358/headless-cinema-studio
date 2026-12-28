@@ -312,6 +312,19 @@ pub fn ensure_host_running(app: &AppHandle) -> Result<ManagedHost, String> {
         cmd.env("HC_RESOURCES_DIR", res_dir);
     }
 
+    // macOS GUI apps launched from Finder inherit a minimal PATH without Homebrew or Blender.app.
+    #[cfg(target_os = "macos")]
+    {
+        let existing_path = env::var("PATH").unwrap_or_default();
+        let extra = "/opt/homebrew/bin:/usr/local/bin:/Applications/Blender.app/Contents/MacOS";
+        let merged = if existing_path.is_empty() {
+            extra.to_string()
+        } else {
+            format!("{extra}:{existing_path}")
+        };
+        cmd.env("PATH", merged);
+    }
+
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 

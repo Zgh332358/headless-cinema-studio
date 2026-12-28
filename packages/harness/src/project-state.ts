@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { parseCheckReport } from "./guardrails.js";
-import { resolvePackDir } from "./host.js";
+import { isProcessAlive, resolvePackDir } from "./host.js";
 import { stateFilePath } from "./store.js";
 import type { CheckAreaSummary } from "./types.js";
 
@@ -29,11 +30,85 @@ let cachedGpu: GpuTelemetry = {
   timestamp: 0,
 };
 
+let cachedMacGpuName: string | null = null;
+
+/**
+ * Parse macOS `system_profiler SPDisplaysDataType -json` output into a GpuTelemetry snapshot
+ * (Apple Silicon Metal / discrete Mac GPU, using unified memory as VRAM ceiling when dedicated VRAM is absent).
+ */
+export function parseMacDisplaysTelemetry(
+  rawJson: string,
+  totalMemBytes = os.totalmem(),
+  freeMemBytes = os.freemem(),
+  now = Date.now(),
+): GpuTelemetry | null {
+  try {
+    const parsed = JSON.parse(rawJson) as { SPDisplaysDataType?: Array<Record<string, any>> };
+    const displays = Array.isArray(parsed?.SPDisplaysDataType) ? parsed.SPDisplaysDataType : [];
+    if (displays.length === 0) return null;
+    const primary = displays.find((d) => String(d.spdisplays_mtlgpufamilysupport || "").length > 0) || displays[0];
+    const model = String(primary.sppci_model || primary._name || "Apple GPU").trim();
+    const metalRaw = String(primary.spdisplays_mtlgpufamilysupport || "").trim();
+    const hasMetal = Boolean(metalRaw) || /apple\s+m\d/i.test(model);
+    const vramStr = String(primary.spdisplays_vram || primary.spdisplays_vram_shared || "");
+    const vramGbMatch = vramStr.match(/(\d+(?:\.\d+)?)\s*GB/i);
+    const vramMbMatch = vramStr.match(/(\d+)\s*MB/i);
+    const totalMb = vramGbMatch
+      ? Math.round(Number(vramGbMatch[1]) * 1024)
+      : vramMbMatch
+        ? Number(vramMbMatch[1])
+        : Math.round(totalMemBytes / (1024 * 1024));
+    const usedMb = Math.max(0, Math.round((totalMemBytes - freeMemBytes) / (1024 * 1024)));
+    return {
+      available: true,
+      name: hasMetal && !/metal/i.test(model) ? `${model} (Metal)` : model,
+      utilizationPct: 0,
+      vramUsedMb: Math.min(usedMb, totalMb),
+      vramTotalMb: totalMb,
+      tempC: 0,
+      timestamp: now,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getGpuTelemetry(): Promise<GpuTelemetry> {
   const now = Date.now();
   if (now - cachedGpu.timestamp < 3000 && cachedGpu.timestamp > 0) {
     return cachedGpu;
   }
+
+  if (process.platform === "darwin") {
+    if (cachedMacGpuName) {
+      const totalMb = Math.round(os.totalmem() / (1024 * 1024));
+      const usedMb = Math.max(0, Math.round((os.totalmem() - os.freemem()) / (1024 * 1024)));
+      cachedGpu = {
+        available: true,
+        name: cachedMacGpuName,
+        utilizationPct: 0,
+        vramUsedMb: Math.min(usedMb, totalMb),
+        vramTotalMb: totalMb,
+        tempC: 0,
+        timestamp: now,
+      };
+      return cachedGpu;
+    }
+    try {
+      const { stdout } = await execFileAsync("system_profiler", ["SPDisplaysDataType", "-json"], { timeout: 3000 });
+      const parsed = parseMacDisplaysTelemetry(stdout, os.totalmem(), os.freemem(), now);
+      if (parsed) {
+        cachedMacGpuName = parsed.name;
+        cachedGpu = parsed;
+        return cachedGpu;
+      }
+    } catch {
+      // fall through
+    }
+    cachedGpu = { ...cachedGpu, available: false, name: "macOS GPU (Metal)", timestamp: now };
+    return cachedGpu;
+  }
+
   try {
     const { stdout } = await execFileAsync(
       "nvidia-smi",
@@ -287,11 +362,26 @@ export function isQueueKindLocked(projectRoot: string, kind: "gpu" | "cpu"): boo
   if (!fs.existsSync(slotsDir)) return false;
 
   const lockRe = new RegExp(`^${kind}\\d+\\.lock$`, "i");
+  const pidRe = new RegExp(`^${kind}\\d+\\.pid$`, "i");
   let entries: string[] = [];
   try {
     entries = fs.readdirSync(slotsDir);
   } catch {
     return false;
+  }
+
+  // POSIX-safe & cross-platform companion `.slots/<kind><N>.pid` liveness check
+  // (POSIX `fcntl.flock` is advisory and does not block `fs.readSync`).
+  for (const name of entries) {
+    if (!pidRe.test(name)) continue;
+    try {
+      const pid = Number(fs.readFileSync(path.join(slotsDir, name), "utf-8").trim());
+      if (Number.isInteger(pid) && pid > 0 && isProcessAlive(pid)) {
+        return true;
+      }
+    } catch {
+      // ignore stale/unreadable pid file
+    }
   }
 
   for (const name of entries) {

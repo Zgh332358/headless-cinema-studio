@@ -109,8 +109,8 @@ def main() -> int:
             ver = f"found at {blender} (version check error: {exc})"
         print(f"[OK]   Blender: {ver} [{blender}]")
     else:
-        missing_critical.append("Blender (install via: winget install BlenderFoundation.Blender)")
-        print("[MISS] Blender: not found (set blender_exe in config.json or install Blender LTS)")
+        missing_critical.append(f"Blender ({E.install_hint('blender')})")
+        print(f"[MISS] Blender: not found ({E.install_hint('blender')}; or set blender_exe in config.json)")
 
     # 4. FFmpeg
     ffmpeg = E.find_ffmpeg(cfg)
@@ -121,8 +121,8 @@ def main() -> int:
             ver = ffmpeg
         print(f"[OK]   FFmpeg: {ver}")
     else:
-        warnings.append("FFmpeg not found (needed for final MP4 encoding; install via: winget install Gyan.FFmpeg)")
-        print("[MISS] FFmpeg: not found (needed for final video encoding)")
+        warnings.append(f"FFmpeg not found (needed for final MP4 encoding; {E.install_hint('ffmpeg')})")
+        print(f"[MISS] FFmpeg: not found ({E.install_hint('ffmpeg')})")
 
     # 5. Scaffold files
     expected = [

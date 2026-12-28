@@ -128,14 +128,17 @@ headless-cinema-studio/
 
 | 安装包 | 适用平台 | 说明 |
 | --- | --- | --- |
-| **`Headless.Cinema.Studio_0.3.1_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 24 MB），支持单用户免管理员或全机安装 |
-| **`Headless.Cinema.Studio_0.3.1_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 35 MB） |
+| **`Headless.Cinema.Studio_*_x64-setup.exe`** | Windows 10/11 (x64) | **推荐** — 中/英双语 NSIS 安装向导（约 24 MB），支持单用户免管理员或全机安装 |
+| **`Headless.Cinema.Studio_*_x64_en-US.msi`** | Windows 10/11 (x64) | 标准 Windows Installer `.msi` 企业安装包（约 35 MB） |
+| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon，Beta) | 通过 GitHub Actions 自动构建的独立 `.dmg`，自动识别 `Blender.app`、Homebrew FFmpeg 与 Apple Silicon Metal GPU |
 | **`SHA256SUMS.txt`** | 全部 | 安装包 SHA-256 完整性校验清单 |
 
-- **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host` v0.3.1** 引擎、内置 `blender-pov` 22 人剧组模板，以及离线 **3,285 项 NVIDIA SimReady 3D 道具检索目录**（`CC-BY-4.0`，按需下载并跨项目离线缓存 `.blend`）。
-- **仍需本机安装的 3D 渲染依赖**：实际生成 3D 场景与出片仍需本机安装 **Blender 4.x/5.x**、**Python 3.10+** 与 **FFmpeg**，并在启动后的「设置」中填入模型 API Key（或连接本地 Ollama）。
-- **Windows SmartScreen 提示说明**：开源社区版安装包暂未购买商业代码签名证书，首次运行若弹出 Windows 保护提示，建议先核对 `SHA256SUMS.txt`，再点击 **「更多信息 → 仍要运行」**。
-- **macOS / Linux**：当前 `v0.3.1` 预编译安装包面向 Windows x64；macOS / Linux 用户可使用下方「源码运行」模式，或执行 `npm run bundle:desktop` 在本机直接构建对应系统安装包。
+- **无需本地安装 Node.js 或拉源码**：安装包已完整内置 Tauri v2 桌面端（系统托盘 + 系统凭据钥匙串）、经过 SHA-256 校验的 **Node.js v22.14.0**、自包含单文件 **`hc-host`** 引擎、内置 `blender-pov` 22 人剧组模板，以及离线 **3,285 项 NVIDIA SimReady 3D 道具检索目录**（`CC-BY-4.0`，按需下载并跨项目离线缓存 `.blend`）。
+- **仍需本机安装的 3D 渲染依赖**：实际生成 3D 场景与出片仍需本机安装 **Blender 4.x/5.x**、**Python 3.10+** 与 **FFmpeg**（macOS 可直接执行 `brew install --cask blender && brew install ffmpeg`），并在启动后的「设置」中填入模型 API Key（或连接本地 Ollama）。
+- **未签名社区版首次启动放行与系统权限说明**：
+  - **Windows SmartScreen**：核对 `SHA256SUMS.txt` 后，弹窗点击 **「更多信息 → 仍要运行」**。
+  - **macOS Gatekeeper 与系统权限**：未购买 Apple 商业签名的开源 `.app` 首次打开可能提示“已损坏，无法打开”；核对 `SHA256SUMS.txt` 并拖入 `/Applications` 后，在终端执行一次 `xattr -cr "/Applications/Headless Cinema Studio.app"` 即可正常启动。首次保存 API Key 或选择 `~/Desktop`、`~/Documents` 下的工程目录时，按系统提示允许 macOS 钥匙串与文件夹访问授权即可。（仓库维护者后续若在 GitHub Secrets 中配置 `APPLE_CERTIFICATE`、`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`、`APPLE_TEAM_ID`，工作流会自动切换为签名公证版 `.dmg`。）
+- **Linux / Intel Mac**：可使用下方「源码运行」模式，或执行 `npm run bundle:desktop` 在本机直接构建对应系统安装包。
 
 ### 方式二：源码安装与运行（Web / CLI / macOS / Linux）
 

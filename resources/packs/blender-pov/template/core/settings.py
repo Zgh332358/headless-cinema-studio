@@ -4,6 +4,9 @@ Compatible with Blender 4.x LTS and 5.x; reads hardware/film defaults from confi
 from __future__ import annotations
 
 import json
+import platform
+import subprocess
+import sys
 from pathlib import Path
 
 import bpy
@@ -46,10 +49,13 @@ QUALITY = dict(
 
 
 def gpu(sc) -> None:
-    """Configure Cycles GPU (prefers OPTIX -> CUDA -> CPU fallback)."""
-    preferred = str(_CFG.get("hardware", {}).get("cycles_device", "OPTIX")).upper()
+    """Configure Cycles GPU (prefers METAL on macOS, OPTIX -> CUDA -> HIP -> ONEAPI -> METAL -> CPU fallback)."""
+    default_dev = "METAL" if sys.platform == "darwin" else "OPTIX"
+    preferred = str(_CFG.get("hardware", {}).get("cycles_device", default_dev)).upper()
+    if sys.platform == "darwin" and preferred in ("OPTIX", "CUDA"):
+        preferred = "METAL"
     prefs = bpy.context.preferences.addons["cycles"].preferences
-    order = [preferred] + [d for d in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL") if d != preferred]
+    order = [preferred] + [d for d in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI") if d != preferred]
 
     enabled = []
     chosen = "CPU"
@@ -78,10 +84,27 @@ def gpu(sc) -> None:
         print("RENDER DEVICE: CPU fallback (no supported GPU compute device enabled)", flush=True)
 
 
+def _macos_total_ram_gb() -> float | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        raw = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()
+        return int(raw) / (2**30)
+    except Exception:
+        return None
+
+
 def apply(sc, quality: str = "draft", spp: int | None = None, blur: bool = True) -> None:
     sc.render.engine = "CYCLES"
     c = sc.cycles
+    hw_cfg = _CFG.get("hardware", {})
     for k, v in LOOK.items():
+        if k == "denoising_use_gpu":
+            if "denoising_use_gpu" in hw_cfg:
+                v = bool(hw_cfg["denoising_use_gpu"])
+            elif sys.platform == "darwin" and platform.machine().lower() not in ("arm64", "aarch64"):
+                # Intel Mac Metal OIDN GPU denoising is unreliable across macOS drivers; use CPU OIDN safely
+                v = False
         if hasattr(c, k):
             try:
                 setattr(c, k, v)
@@ -100,7 +123,12 @@ def apply(sc, quality: str = "draft", spp: int | None = None, blur: bool = True)
     r.motion_blur_shutter = 0.5
     if hasattr(r, "motion_blur_position"):
         r.motion_blur_position = "CENTER"
-    r.use_persistent_data = True
+    # On <=18 GB unified-memory Macs, disable persistent_data by default to prevent memory pressure across chunks
+    if "use_persistent_data" in hw_cfg:
+        r.use_persistent_data = bool(hw_cfg["use_persistent_data"])
+    else:
+        mac_ram = _macos_total_ram_gb()
+        r.use_persistent_data = not (mac_ram is not None and mac_ram <= 18.0)
     r.use_compositing = False
     r.use_sequencer = False
     if hasattr(r, "hair_type"):

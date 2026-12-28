@@ -1,0 +1,243 @@
+name: Build & Publish Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_tag:
+        description: "Optional existing/new release tag to upload installers to (leave empty for build-only test)"
+        required: false
+        default: ""
+      run_macos_blender_e2e:
+        description: "Run real Apple Silicon Blender + FFmpeg + OpenEXR + Python venv pipeline E2E test on macos-14"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    name: Build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            node_platform: win32
+            node_arch: x64
+          - label: macos-arm64
+            os: macos-14
+            node_platform: darwin
+            node_arch: arm64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck, build & test harness
+        run: |
+          npm run typecheck
+          npm run build
+          npm run test:harness
+
+      - name: Stage verified Node 22 runtime & standalone hc-host
+        run: |
+          node scripts/stage-node.mjs --platform ${{ matrix.node_platform }} --arch ${{ matrix.node_arch }}
+          node scripts/stage-harness.mjs
+
+      - name: Build Tauri v2 standalone installer (Windows)
+        if: matrix.node_platform == 'win32'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          & "$PWD\..\..\node_modules\.bin\tauri.cmd" build --config src-tauri/tauri.release.conf.json
+
+      - name: Build Tauri v2 standalone installer (macOS Apple Silicon DMG)
+        if: matrix.node_platform == 'darwin'
+        working-directory: apps/desktop
+        env:
+          # Optional Apple Developer signing & notarization (leave secrets unset for unsigned community builds)
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ../../node_modules/.bin/tauri build --bundles dmg --config src-tauri/tauri.release.conf.json
+
+      - name: Smoke-test bundled macOS .app runtime (Node 22 + hc-host + Metal telemetry + SimReady)
+        if: matrix.node_platform == 'darwin'
+        run: |
+          APP_RES="apps/desktop/src-tauri/target/release/bundle/macos/Headless Cinema Studio.app/Contents/Resources"
+          test -x "$APP_RES/node/node"
+          test -f "$APP_RES/harness/dist/cli.js"
+          test -f "$APP_RES/packs/blender-pov/catalogs/simready_catalog.json"
+          "$APP_RES/node/node" -v
+
+          TMP_ROOT="$(mktemp -d /tmp/hc-mac-smoke.XXXXXX)"
+          export HC_HOME_DIR="$TMP_ROOT/home"
+          export HC_RESOURCES_DIR="$APP_RES"
+          mkdir -p "$HC_HOME_DIR"
+
+          # 1. Verify bundled offline SimReady search (3,285 props)
+          "$APP_RES/node/node" "$APP_RES/harness/dist/cli.js" simready vintage fan --json > "$TMP_ROOT/sr.json"
+          "$APP_RES/node/node" -e "const d=JSON.parse(require('fs').readFileSync('$TMP_ROOT/sr.json','utf8')); if(!d.ok || d.totalAssets < 3000 || d.matches[0]?.id !== 'appliance_fan_vintage_a01') { console.error(d); process.exit(1); } console.log('SimReady OK:', d.totalAssets);"
+
+          # 2. Verify project scaffolding + daemon startup + Apple Silicon Metal telemetry + clean shutdown
+          "$APP_RES/node/node" "$APP_RES/harness/dist/cli.js" init "$TMP_ROOT/film" --frames 60 --fps 24
+          "$APP_RES/node/node" "$APP_RES/harness/dist/cli.js" daemon --port 0 --dir "$TMP_ROOT/film" > "$TMP_ROOT/host.log" 2>&1 &
+          DAEMON_PID=$!
+          for i in $(seq 1 40); do
+            [ -f "$HC_HOME_DIR/host.json" ] && break
+            sleep 0.25
+          done
+          test -f "$HC_HOME_DIR/host.json"
+          "$APP_RES/node/node" -e "
+            (async () => {
+              const rec = JSON.parse(require('fs').readFileSync('$HC_HOME_DIR/host.json','utf8'));
+              const base = 'http://' + rec.host + ':' + rec.port;
+              const headers = { Authorization: 'Bearer ' + rec.token };
+              const health = await (await fetch(base + '/api/health')).json();
+              const state = await (await fetch(base + '/api/state', { headers })).json();
+              console.log('Health:', JSON.stringify(health));
+              console.log('GPU:', JSON.stringify(state.project?.gpu));
+              console.log('Bots:', state.roster?.bots?.length);
+              if (!health.ok || !state.project?.exists) process.exit(1);
+              await fetch(base + '/api/shutdown', { method: 'POST', headers });
+            })();
+          "
+          wait "$DAEMON_PID" || true
+          rm -rf "$TMP_ROOT"
+
+      - name: Collect installers & SHA-256 checksums (Windows)
+        if: matrix.node_platform == 'win32'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*.exe", "apps/desktop/src-tauri/target/release/bundle/msi/*.msi" | ForEach-Object {
+            $cleanName = $_.Name -replace ' ', '.'
+            Copy-Item $_.FullName (Join-Path "dist-release" $cleanName)
+          }
+          Get-ChildItem "dist-release" -File | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -Encoding utf8 "dist-release/SHA256SUMS-${{ matrix.label }}.txt"
+          Get-ChildItem "dist-release"
+
+      - name: Collect installers & SHA-256 checksums (macOS)
+        if: matrix.node_platform == 'darwin'
+        run: |
+          mkdir -p dist-release
+          for f in apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg; do
+            base="$(basename "$f" | tr ' ' '.')"
+            cp "$f" "dist-release/$base"
+          done
+          (cd dist-release && shasum -a 256 *.dmg > "SHA256SUMS-${{ matrix.label }}.txt")
+          ls -lh dist-release
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.label }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  macos-pipeline-e2e:
+    name: Real Apple Silicon 3D Pipeline E2E (macos-14)
+    if: github.event_name == 'push' || inputs.run_macos_blender_e2e != false
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Blender.app & FFmpeg via Homebrew
+        run: |
+          brew install --cask blender
+          brew install ffmpeg
+          ls -la /Applications/Blender.app/Contents/MacOS/Blender
+          which ffmpeg
+
+      - name: Build harness & init test film project with real Python venv
+        run: |
+          npm ci
+          npm run build:harness
+          node packages/harness/dist/cli.js init /tmp/hc-mac-film --frames 24 --fps 24 --venv
+          /tmp/hc-mac-film/venv/bin/python /tmp/hc-mac-film/tools/doctor.py
+
+      - name: Verify q.py + Blender Cycles EXR render + post/still.py + post/encode.py on macOS
+        run: |
+          SMOKE_PY="$PWD/scripts/ci-blender-smoke.py"
+          cd /tmp/hc-mac-film
+          ./venv/bin/python tools/q.py gpu -- blender -b -Y --factory-startup --python "$SMOKE_PY" -- /tmp/hc-mac-film
+          ls -lh render/test_frames/f0001.exr render/test_frames/f0002.exr
+
+          mkdir -p render/developed
+          ./venv/bin/python post/still.py render/test_frames/f0001.exr --out render/developed/f0001.png
+          ./venv/bin/python post/still.py render/test_frames/f0002.exr --out render/developed/f0002.png
+          ./venv/bin/python post/encode.py --frames-dir render/developed --out render/mac_smoke.mp4 --fps 24 --preview
+          ls -lh render/mac_smoke.mp4
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    needs: [build-desktop]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_tag != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_TAG: ${{ inputs.publish_tag != '' && inputs.publish_tag || github.ref_name }}
+
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: collected
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS.txt
+        run: |
+          cat collected/SHA256SUMS-*.txt | sort -k2 > collected/SHA256SUMS.txt
+          rm -f collected/SHA256SUMS-*.txt
+          ls -lh collected
+          cat collected/SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        run: |
+          if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" collected/* --clobber
+          else
+            gh release create "$TARGET_TAG" collected/* \
+              --title "Headless Cinema Studio $TARGET_TAG (Windows + macOS Apple Silicon)" \
+              --generate-notes \
+              --latest
+          fi

@@ -16,5 +16,7 @@ docs/videos/_build/
 docs/videos/_build_v1/
 docs/videos/_clips/
 *.log
+__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db

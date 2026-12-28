@@ -2016,7 +2016,11 @@ test("24. Template throughput & delivery upgrades: batch chunk=50, dual-profile 
   const encodePy = fs.readFileSync(path.join(tplRoot, "post", "encode.py"), "utf-8");
   const fetchPy = fs.readFileSync(path.join(tplRoot, "tools", "fetch_scene_assets.py"), "utf-8");
 
-  assert.equal(batchPy.includes('_opt(av, "chunk", 50)'), true, "batch.py default chunk should be 50 for persistent_data throughput");
+  assert.equal(
+    batchPy.includes('_opt(av, "chunk", 50)') || batchPy.includes("default_chunk = 50"),
+    true,
+    "batch.py default chunk should be 50 for persistent_data throughput",
+  );
   assert.equal(encodePy.includes("--web-copy"), true, "encode.py must support --web-copy dual delivery");
   assert.equal(encodePy.includes('maxrate="12M"'), true, "encode.py web profile must cap high-frequency bitrate at 12M");
   assert.equal(fetchPy.includes("_infer_preset"), true, "fetch_scene_assets.py must support story-aware preset inference");

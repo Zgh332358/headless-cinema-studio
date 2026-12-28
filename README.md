@@ -128,14 +128,17 @@ Download the latest self-contained desktop installer from **[GitHub Releases](ht
 
 | Package | Platform | Notes |
 | --- | --- | --- |
-| **`Headless.Cinema.Studio_0.3.1_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~24 MB), supports current-user or all-users install |
-| **`Headless.Cinema.Studio_0.3.1_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~35 MB) |
+| **`Headless.Cinema.Studio_*_x64-setup.exe`** | Windows 10/11 (x64) | **Recommended** — bilingual (简体中文 / English) NSIS setup wizard (~24 MB), supports current-user or all-users install |
+| **`Headless.Cinema.Studio_*_x64_en-US.msi`** | Windows 10/11 (x64) | Enterprise Windows Installer MSI package (~35 MB) |
+| **`Headless.Cinema.Studio_*_aarch64.dmg`** | macOS 12+ (Apple Silicon, Beta) | Self-contained `.dmg` built via GitHub Actions (`macos-14`), auto-detects Blender.app, Homebrew FFmpeg & Metal GPU |
 | **`SHA256SUMS.txt`** | All | SHA-256 checksums for verifying downloaded installers |
 
-- **Zero Node.js setup required**: The standalone installer bundles the Tauri v2 desktop app (system tray + OS Keychain), a SHA-256-verified **Node.js v22.14.0** runtime, the self-contained **`hc-host` v0.3.1** engine (all JS dependencies bundled), the built-in `blender-pov` 22-agent domain pack, and the offline **3,285-prop NVIDIA SimReady** search catalog (`CC-BY-4.0`, on-demand download + cross-project `.blend` cache).
-- **Local tools still needed for 3D rendering**: Install **Blender 4.x/5.x**, **Python 3.10+**, and **FFmpeg** on your workstation, then configure an LLM API key (or local Ollama) in **Settings**.
-- **Windows SmartScreen note**: Community releases are currently unsigned, so Windows Defender SmartScreen may prompt on first run — verify `SHA256SUMS.txt`, then click **More info → Run anyway**.
-- **macOS / Linux**: Prebuilt installers for `v0.3.1` currently target Windows x64. On macOS or Linux, use Option B below (Web/CLI mode) or build a local native installer via `npm run bundle:desktop`.
+- **Zero Node.js setup required**: The standalone installer bundles the Tauri v2 desktop app (system tray + OS Keychain), a SHA-256-verified **Node.js v22.14.0** runtime, the self-contained **`hc-host`** engine (all JS dependencies bundled), the built-in `blender-pov` 22-agent domain pack, and the offline **3,285-prop NVIDIA SimReady** search catalog (`CC-BY-4.0`, on-demand download + cross-project `.blend` cache).
+- **Local tools still needed for 3D rendering**: Install **Blender 4.x/5.x**, **Python 3.10+**, and **FFmpeg** on your workstation (`brew install --cask blender && brew install ffmpeg` on macOS), then configure an LLM API key (or local Ollama) in **Settings**.
+- **Unsigned community release note**:
+  - **Windows SmartScreen**: Verify `SHA256SUMS.txt`, then click **More info → Run anyway**.
+  - **macOS Gatekeeper & Permissions**: Unsigned open-source `.app` bundles may show *"app is damaged"* on first launch; verify `SHA256SUMS.txt`, drag to `/Applications`, and run `xattr -cr "/Applications/Headless Cinema Studio.app"` once in Terminal. When prompted on first use, allow macOS Keychain access (to store API keys securely) and folder access when selecting projects under `~/Desktop` or `~/Documents`. (Maintainers can enable automatic Apple signing & notarization in `.github/workflows/release.yml` by setting `APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID` repo secrets.)
+- **Linux / Intel Mac**: Use Option B below (Web/CLI mode) or build a local native installer via `npm run bundle:desktop`.
 
 ### Option B: Run from Source (Web / CLI / macOS / Linux)
 

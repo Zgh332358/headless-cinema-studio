@@ -43,6 +43,26 @@ def _newest_match(patterns: list[str]) -> str | None:
     return hits[0]
 
 
+def install_hint(tool: str) -> str:
+    t = tool.lower()
+    if sys.platform == "darwin":
+        if t == "blender":
+            return "brew install --cask blender (or download Blender.app into /Applications)"
+        if t == "ffmpeg":
+            return "brew install ffmpeg"
+    elif sys.platform == "win32":
+        if t == "blender":
+            return "winget install BlenderFoundation.Blender"
+        if t == "ffmpeg":
+            return "winget install Gyan.FFmpeg"
+    else:
+        if t == "blender":
+            return "install Blender 4.x/5.x and add `blender` to PATH (or set blender_exe in config.json)"
+        if t == "ffmpeg":
+            return "sudo apt install ffmpeg (or add `ffmpeg` to PATH)"
+    return f"install {tool} and add it to PATH"
+
+
 def find_blender(cfg: dict[str, Any] | None = None) -> str | None:
     cfg = cfg if cfg is not None else load_config()
     candidates = [
@@ -54,14 +74,29 @@ def find_blender(cfg: dict[str, Any] | None = None) -> str | None:
         if c and os.path.isfile(c):
             return os.path.normpath(c)
 
-    win_patterns = [
-        r"D:\Program Files\Blender Foundation\Blender*\blender.exe",
-        r"C:\Program Files\Blender Foundation\Blender*\blender.exe",
-        r"D:\Blender*\blender.exe",
-        r"D:\Software\Blender*\blender.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Blender Foundation\Blender*\blender.exe"),
-    ]
-    found = _newest_match(win_patterns)
+    if sys.platform == "darwin":
+        patterns = [
+            "/Applications/Blender*.app/Contents/MacOS/Blender",
+            os.path.expanduser("~/Applications/Blender*.app/Contents/MacOS/Blender"),
+            "/opt/homebrew/bin/blender",
+            "/usr/local/bin/blender",
+        ]
+    elif sys.platform == "win32":
+        patterns = [
+            r"D:\Program Files\Blender Foundation\Blender*\blender.exe",
+            r"C:\Program Files\Blender Foundation\Blender*\blender.exe",
+            r"D:\Blender*\blender.exe",
+            r"D:\Software\Blender*\blender.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Blender Foundation\Blender*\blender.exe"),
+        ]
+    else:
+        patterns = [
+            "/usr/bin/blender",
+            "/usr/local/bin/blender",
+            "/snap/bin/blender",
+            os.path.expanduser("~/blender*/blender"),
+        ]
+    found = _newest_match(patterns)
     return os.path.normpath(found) if found else None
 
 
@@ -76,12 +111,25 @@ def find_ffmpeg(cfg: dict[str, Any] | None = None) -> str | None:
         if c and os.path.isfile(c):
             return os.path.normpath(c)
 
-    win_patterns = [
-        r"D:\ffmpeg*\bin\ffmpeg.exe",
-        r"C:\ffmpeg*\bin\ffmpeg.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe"),
-    ]
-    found = _newest_match(win_patterns)
+    if sys.platform == "darwin":
+        patterns = [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/opt/local/bin/ffmpeg",
+        ]
+    elif sys.platform == "win32":
+        patterns = [
+            r"D:\ffmpeg*\bin\ffmpeg.exe",
+            r"C:\ffmpeg*\bin\ffmpeg.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg*\*\bin\ffmpeg.exe"),
+        ]
+    else:
+        patterns = [
+            "/usr/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/snap/bin/ffmpeg",
+        ]
+    found = _newest_match(patterns)
     return os.path.normpath(found) if found else None
 
 

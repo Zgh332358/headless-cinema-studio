@@ -14,7 +14,9 @@ from __future__ import annotations
 import ctypes
 import os
 import random
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -34,8 +36,51 @@ ROOT = E.ROOT
 SLOTS = ROOT / ".slots"
 
 
+def _parse_darwin_vm_stat(vm_stat_text: str, fallback_page_size: int = 16384) -> float | None:
+    """Parse macOS `vm_stat` output and return free+reclaimable RAM in GiB."""
+    page_size = fallback_page_size
+    m_page = re.search(r"page size of (\d+) bytes", vm_stat_text)
+    if m_page:
+        page_size = int(m_page.group(1))
+    pages = 0
+    matched = 0
+    for key in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+        m = re.search(rf"{re.escape(key)}:\s+(\d+)\.", vm_stat_text)
+        if m:
+            pages += int(m.group(1))
+            matched += 1
+    if matched == 0:
+        return None
+    return (pages * page_size) / (2**30)
+
+
 def _free_mem_gb(reserve_disk_gb: float = 18.0) -> tuple[float, float]:
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(["vm_stat"], text=True, timeout=3)
+            page_sz = int(os.sysconf("SC_PAGE_SIZE")) if hasattr(os, "sysconf") else 16384
+            free_ram = _parse_darwin_vm_stat(out, page_sz)
+            if free_ram is not None:
+                try:
+                    grow = max(0.0, shutil.disk_usage("/").free / 2**30 - reserve_disk_gb)
+                except OSError:
+                    grow = 0.0
+                return free_ram, free_ram + grow
+        except Exception:
+            pass
+        return 999.0, 999.0
+
     if sys.platform != "win32":
+        try:
+            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+            m_avail = re.search(r"MemAvailable:\s+(\d+)\s+kB", meminfo)
+            m_swap = re.search(r"SwapFree:\s+(\d+)\s+kB", meminfo)
+            if m_avail:
+                avail_gb = int(m_avail.group(1)) / (1024 * 1024)
+                swap_gb = int(m_swap.group(1)) / (1024 * 1024) if m_swap else 0.0
+                return avail_gb, avail_gb + swap_gb
+        except Exception:
+            pass
         return 999.0, 999.0
 
     class M(ctypes.Structure):
@@ -55,9 +100,51 @@ def _free_mem_gb(reserve_disk_gb: float = 18.0) -> tuple[float, float]:
     return m.ap / 2**30, m.apf / 2**30 + grow
 
 
+def _total_mem_gb() -> float | None:
+    """Return total physical RAM in GiB (or None if unavailable)."""
+    if sys.platform == "darwin":
+        try:
+            raw = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()
+            return int(raw) / (2**30)
+        except Exception:
+            return None
+    if sys.platform == "win32":
+        try:
+            class M(ctypes.Structure):
+                _fields_ = [("l", w.DWORD), ("load", w.DWORD)] + [
+                    (n, ctypes.c_ulonglong)
+                    for n in ("tp", "ap", "tpf", "apf", "tv", "av", "ae")
+                ]
+            m = M()
+            m.l = ctypes.sizeof(M)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return m.tp / (2**30)
+        except Exception:
+            return None
+    try:
+        meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+        m_tot = re.search(r"MemTotal:\s+(\d+)\s+kB", meminfo)
+        if m_tot:
+            return int(m_tot.group(1)) / (1024 * 1024)
+    except Exception:
+        pass
+    return None
+
+
+def _effective_mem_thresholds(kind: str, hw: dict, total_ram_gb: float | None = None) -> tuple[float, float]:
+    """Scale default free-RAM / commit floors safely on 8-24 GB unified-memory Macs so 16 GB MacBooks never deadlock."""
+    cfg_ram = float(hw.get("min_free_ram_gb", {}).get(kind, 12 if kind == "gpu" else 6))
+    cfg_commit = float(hw.get("min_commit_gb", {}).get(kind, 20 if kind == "gpu" else 6))
+    tot = total_ram_gb if total_ram_gb is not None else _total_mem_gb()
+    if tot is None or tot <= 0:
+        return cfg_ram, cfg_commit
+    ram_cap = max(2.0, round(tot * (0.25 if kind == "gpu" else 0.15), 2))
+    commit_cap = max(4.0, round(tot * (0.35 if kind == "gpu" else 0.25), 2))
+    return min(cfg_ram, ram_cap), min(cfg_commit, commit_cap)
+
+
 def _roomy(kind: str, hw: dict) -> bool:
-    min_ram = float(hw.get("min_free_ram_gb", {}).get(kind, 12 if kind == "gpu" else 6))
-    min_commit = float(hw.get("min_commit_gb", {}).get(kind, 20 if kind == "gpu" else 6))
+    min_ram, min_commit = _effective_mem_thresholds(kind, hw)
     reserve = float(hw.get("reserve_disk_gb", 20))
     r, c = _free_mem_gb(reserve)
     return r >= min_ram and c >= min_commit
@@ -118,10 +205,16 @@ def _lock_file(path: Path):
 def _grab(folder: Path, prefix: str, count: int):
     folder.mkdir(parents=True, exist_ok=True)
     for i in range(count):
-        f = _lock_file(folder / f"{prefix}{i}.lock")
+        lock_path = folder / f"{prefix}{i}.lock"
+        f = _lock_file(lock_path)
         if f:
-            return f
-    return None
+            pid_path = folder / f"{prefix}{i}.pid"
+            try:
+                pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+            except OSError:
+                pass
+            return f, pid_path
+    return None, None
 
 
 class Ticket:
@@ -176,6 +269,7 @@ def _slot_count(kind: str, hw: dict) -> int:
 def acquire(kind: str, prio: bool, hw: dict):
     tk = Ticket(kind, prio)
     held = None
+    pid_path: Path | None = None
     told = 0.0
     t0 = time.time()
     try:
@@ -183,21 +277,27 @@ def acquire(kind: str, prio: bool, hw: dict):
             n = _slot_count(kind, hw)
             pos = tk.place()
             if held is None and pos < n:
-                held = _grab(SLOTS, kind, n)
+                held, pid_path = _grab(SLOTS, kind, n)
             if held is not None and _roomy(kind, hw):
                 tk.done()
-                return held
+                return held, pid_path
             if time.time() - told > 60:
                 told = time.time()
                 r, c = _free_mem_gb(float(hw.get("reserve_disk_gb", 20)))
+                min_ram, min_commit = _effective_mem_thresholds(kind, hw)
                 if told - t0 > 2:
                     print(
-                        f"[q] waiting ({kind}): {pos} ahead, free RAM {r:.1f} GB, allocatable {c:.1f} GB",
+                        f"[q] waiting ({kind}): {pos} ahead, free RAM {r:.1f}/{min_ram:.1f} GB, allocatable {c:.1f}/{min_commit:.1f} GB",
                         flush=True,
                     )
             time.sleep(0.35 + random.random() * 0.45)
     except BaseException:
         tk.done()
+        if pid_path is not None:
+            try:
+                pid_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if held is not None:
             held.close()
         raise
@@ -226,7 +326,7 @@ def main() -> int:
         exe = E.find_blender(cfg)
         if not exe:
             print(
-                "[q] ERROR: Blender not found. Install Blender LTS (e.g. `winget install BlenderFoundation.Blender`) "
+                f"[q] ERROR: Blender not found. Install Blender ({E.install_hint('blender')}) "
                 "or set `blender_exe` in config.json.",
                 file=sys.stderr,
             )
@@ -236,7 +336,7 @@ def main() -> int:
         exe = E.find_ffmpeg(cfg)
         if not exe:
             print(
-                "[q] ERROR: FFmpeg not found. Install FFmpeg (e.g. `winget install Gyan.FFmpeg`) "
+                f"[q] ERROR: FFmpeg not found. Install FFmpeg ({E.install_hint('ffmpeg')}) "
                 "or set `ffmpeg_exe` in config.json.",
                 file=sys.stderr,
             )
@@ -244,7 +344,7 @@ def main() -> int:
         cmd[0] = exe
 
     t_wait = time.time()
-    held = acquire(kind, prio, hw)
+    held, pid_path = acquire(kind, prio, hw)
     try:
         waited = time.time() - t_wait
         if waited > 2:
@@ -259,19 +359,38 @@ def main() -> int:
         kwargs: dict = {"env": child_env}
         if sys.platform == "win32":
             kwargs["creationflags"] = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            # Isolate child process group on macOS/Linux so timeout cleanup kills Blender + children cleanly
+            kwargs["start_new_session"] = True
         p = subprocess.Popen(cmd, **kwargs)
         if k is not None and h is not None:
             k.AssignProcessToJobObject(h, w.HANDLE(int(p._handle)))
         try:
             rc = p.wait(timeout=limit)
         except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
+            if sys.platform != "win32":
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                    p.wait(timeout=5)
+                except Exception:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except Exception:
+                        p.kill()
+                    p.wait()
+            else:
+                p.kill()
+                p.wait()
             rc = 124
             print(f"[q] killed: exceeded --max {limit:.0f}s", flush=True)
         print(f"[q] {kind} run took {time.time() - t_run:.1f}s, exit {rc}", flush=True)
         return rc
     finally:
+        if pid_path is not None:
+            try:
+                pid_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         held.close()
 
 

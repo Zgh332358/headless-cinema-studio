@@ -217,6 +217,18 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Headless Cinema Studio desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Headless Cinema Studio desktop application")
+        .run(|_app_handle, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = _event
+            {
+                if !has_visible_windows {
+                    show_main_window(_app_handle);
+                }
+            }
+        });
 }

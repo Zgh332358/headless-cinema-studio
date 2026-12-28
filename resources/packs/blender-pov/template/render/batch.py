@@ -57,8 +57,17 @@ def main() -> int:
     ext = ".exr" if use_exr else ".jpg"
     spp = int(_opt(av, "spp", cfg.get("film", {}).get("default_spp", {}).get("final", 48)))
     scale = int(_opt(av, "scale", 50 if mode == "test" else 100))
-    # Default chunk=50 amortizes Blender cold-start + BVH build across 50 frames using Cycles persistent_data
-    chunk = max(1, int(_opt(av, "chunk", 50)))
+    # Default chunk=50 amortizes Blender cold-start + BVH build across 50 frames using Cycles persistent_data;
+    # on <=18 GB unified-memory Macs, default to chunk=16 so memory is reclaimed cleanly between batches.
+    default_chunk = 50
+    if sys.platform == "darwin":
+        try:
+            mem_gb = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=3).strip()) / (2**30)
+            if mem_gb <= 18.0:
+                default_chunk = 16
+        except Exception:
+            pass
+    chunk = max(1, int(_opt(av, "chunk", default_chunk)))
 
     if mode == "run":
         if not (HERE / "APPROVED").is_file():
