@@ -64,10 +64,14 @@ jobs:
           npm run build
           npm run test:harness
 
-      - name: Stage verified Node 22 runtime & standalone hc-host
-        run: |
-          node scripts/stage-node.mjs --platform ${{ matrix.node_platform }} --arch ${{ matrix.node_arch }}
-          node scripts/stage-harness.mjs
+      - name: Stage verified Node 22 runtime
+        run: node scripts/stage-node.mjs --platform ${{ matrix.node_platform }} --arch ${{ matrix.node_arch }}
+
+      - name: Verify staged Node 22 binary
+        run: node scripts/stage-node.mjs --platform ${{ matrix.node_platform }} --arch ${{ matrix.node_arch }} --check
+
+      - name: Stage standalone hc-host bundle
+        run: node scripts/stage-harness.mjs
 
       - name: Build Tauri v2 standalone installer (Windows)
         if: matrix.node_platform == 'win32'
@@ -153,6 +157,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*.exe", "apps/desktop/src-tauri/target/release/bundle/msi/*.msi" | ForEach-Object {
+            if ($_.Length -lt 15MB) {
+              throw "Standalone Windows installer $($_.Name) is suspiciously small ($($_.Length) bytes) — bundled Node runtime missing!"
+            }
             $cleanName = $_.Name -replace ' ', '.'
             Copy-Item $_.FullName (Join-Path "dist-release" $cleanName)
           }
@@ -226,10 +233,11 @@ jobs:
 
       - name: Upload assets to GitHub Release
         run: |
-          if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
-            gh release upload "$TARGET_TAG" collected/* --clobber
+          if gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" collected/* --clobber -R "$GITHUB_REPOSITORY"
           else
             gh release create "$TARGET_TAG" collected/* \
+              -R "$GITHUB_REPOSITORY" \
               --title "Headless Cinema Studio $TARGET_TAG (Windows + macOS Apple Silicon)" \
               --generate-notes \
               --latest

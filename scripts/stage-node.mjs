@@ -138,16 +138,25 @@ async function main() {
     fs.mkdirSync(outDir, { recursive: true });
     if (artifact.filename.endsWith(".zip")) {
       const extractDir = path.join(tmpDir, "unzipped");
-      execFileSync(
-        "powershell",
-        [
-          "-NoProfile",
-          "-Command",
-          `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${extractDir}' -Force`,
-        ],
-        { stdio: "inherit" },
-      );
+      fs.mkdirSync(extractDir, { recursive: true });
+      try {
+        // Windows 10/11/Server ships bsdtar (`tar.exe`), which extracts zip cleanly without PowerShell Expand-Archive quirks.
+        execFileSync("tar", ["-xf", archivePath, "-C", extractDir, artifact.exeInside], { stdio: "inherit" });
+      } catch {
+        execFileSync(
+          "powershell",
+          [
+            "-NoProfile",
+            "-Command",
+            `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${extractDir}' -Force`,
+          ],
+          { stdio: "inherit" },
+        );
+      }
       const srcExe = path.join(extractDir, ...artifact.exeInside.split("/"));
+      if (!fs.existsSync(srcExe)) {
+        throw new Error(`Extracted Node executable missing at ${srcExe}`);
+      }
       fs.copyFileSync(srcExe, outBin);
     } else {
       const extractDir = path.join(tmpDir, "untar");
